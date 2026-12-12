@@ -129,7 +129,12 @@ function normalizeDailyRecord(dateKey, record = {}) {
 function normalizeState(parsed) {
   const normalized = emptyState();
   normalized.version = DATA_VERSION;
-  normalized.events = Array.isArray(parsed.events) ? parsed.events : [];
+  normalized.events = Array.isArray(parsed.events) ? parsed.events.filter((event) => event && typeof event === "object").map((event) => ({
+    ...event, id: String(event.id || makeId()), name: String(event.name || ""), category: event.category || event.type || "Other",
+    startDate: event.startDate || event.date || "", endDate: event.endDate || "", status: event.status || "Interested",
+    organiser: event.organiser || "", locationType: event.locationType || "", location: event.location || "", url: event.url || "", description: event.description || "",
+    teamMembers: event.teamMembers || "", networking: event.networking || event.people || "", technologies: event.technologies || "", projectName: event.projectName || event.project || "", projectDescription: event.projectDescription || "", projectUrl: event.projectUrl || "", outcome: event.outcome || "", achievements: event.achievements || "", reflection: event.reflection || event.notes || ""
+  })) : [];
   normalized.integrations = { ...normalized.integrations, ...(parsed.integrations || {}) };
   normalized.legacyTotals = Object.fromEntries(
     Object.keys(normalized.legacyTotals).map((name) => [name, safeNumber(parsed.legacyTotals?.[name])])
@@ -282,6 +287,47 @@ function countDatedEvents(startDate, endDate) {
   return state.events.filter((event) =>
     isValidDateKey(event.date) && event.date >= startDate && event.date <= endDate
   ).length;
+}
+
+const EVENT_CATEGORIES = ["Hackathon", "Ideathon", "GDG", "Meetup", "Workshop", "Conference", "Other"];
+const EVENT_STATUSES = ["Interested", "Registered", "Participated", "Not Attended"];
+const EVENT_OUTCOMES = ["Participated", "Shortlisted", "Finalist", "Winner", "Runner-up", "Other"];
+function validateEvent(input) {
+  if (!input || !String(input.name || "").trim()) throw new Error("Event name is required.");
+  if (!EVENT_CATEGORIES.includes(input.category)) throw new Error("Choose a valid event category.");
+  if (!EVENT_STATUSES.includes(input.status)) throw new Error("Choose a valid registration status.");
+  if (!isValidDateKey(input.startDate)) throw new Error("Enter a valid start date.");
+  if (input.endDate && (!isValidDateKey(input.endDate) || input.endDate < input.startDate)) throw new Error("End date must be valid and on or after the start date.");
+  return { ...input, name: String(input.name).trim(), organiser: String(input.organiser || "").trim(), location: String(input.location || "").trim(), description: String(input.description || "").trim() };
+}
+function addEvent(input) {
+  const item = { ...validateEvent(input), id: input.id || makeId(), createdAt: input.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const nextState = { ...state, events: [...state.events, item] };
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return item.id;
+}
+function updateEvent(id, changes) {
+  const index = state.events.findIndex((event) => event.id === id);
+  if (index < 0) return false;
+  const item = { ...state.events[index], ...validateEvent({ ...state.events[index], ...changes }), id, updatedAt: new Date().toISOString() };
+  const events = [...state.events]; events[index] = item;
+  const nextState = { ...state, events }; if (!journalStorage.save(nextState)) return false; state = nextState; return true;
+}
+function deleteEvent(id) {
+  const nextState = { ...state, events: state.events.filter((event) => event.id !== id) };
+  if (nextState.events.length === state.events.length || !journalStorage.save(nextState)) return false;
+  state = nextState; return true;
+}
+function getEventHistory({ category = "", status = "", sort = "asc", referenceDate = localDateKey() } = {}) {
+  return state.events.filter((event) => (!category || event.category === category) && (!status || event.status === status))
+    .slice().sort((a, b) => (a.startDate || "").localeCompare(b.startDate || "") * (sort === "desc" ? -1 : 1))
+    .map((event) => ({ ...event, period: (event.endDate || event.startDate) < referenceDate ? "past" : "upcoming" }));
+}
+function getEventStatistics(referenceDate = localDateKey()) {
+  const events = state.events, attended = events.filter((event) => event.status === "Participated");
+  return { total: events.length, attended: attended.length, upcoming: events.filter((event) => (event.endDate || event.startDate) >= referenceDate && event.status !== "Not Attended").length,
+    hackathons: attended.filter((event) => event.category === "Hackathon").length, projects: events.filter((event) => String(event.projectName || event.project || "").trim()).length,
+    wins: events.filter((event) => ["Winner", "Runner-up"].includes(event.outcome) || String(event.achievements || "").trim()).length };
 }
 
 // Receives manual daily records as input; verified external data can be added as another source later.
@@ -573,16 +619,25 @@ function renderEvents() {
   if (!container) return;
   container.replaceChildren();
   const today = localDateKey();
-  const sorted = [...state.events].sort((a, b) => (a.date || "").localeCompare(b.date || ""));
-  const upcoming = sorted.filter((event) => event.date >= today);
-  const past = sorted.filter((event) => event.date < today).reverse();
+  const sorted = getEventHistory({ category: document.getElementById("filter-category")?.value || "", status: document.getElementById("filter-status")?.value || "", sort: document.getElementById("filter-sort")?.value || "asc" });
   if (!sorted.length) {
     appendText(container, "p", "empty-events", "Your next good story starts here. Add an event to keep a note of it.");
     return;
   }
-  if (upcoming.length) renderEventGroup(container, "UPCOMING", upcoming);
-  if (past.length) renderEventGroup(container, "PAST", past);
+  sorted.forEach((event) => {
+    const article = document.createElement("article"); article.className = "event-item";
+    const date = appendText(article,"time","event-date",formatDate(event.startDate,{month:"short",day:"numeric",year:"numeric"})); date.dateTime=event.startDate;
+    const body=document.createElement("div"); body.className="event-content"; appendText(body,"h4","",event.name);
+    appendText(body,"div","event-meta",[event.period.toUpperCase(),event.category,event.status,event.organiser,event.location].filter(Boolean).join(" · "));
+    const more=document.createElement("details"); appendText(more,"summary","","VIEW FIELD NOTES");
+    [event.description,event.teamMembers,event.networking,event.technologies,event.projectName,event.projectDescription,event.outcome,event.achievements,event.reflection].filter(Boolean).forEach((v)=>appendText(more,"p","",v)); body.append(more);
+    const edit=appendText(body,"button","event-delete","EDIT"); edit.type="button"; edit.addEventListener("click",()=>populateEventForm(event));
+    const remove=appendText(body,"button","event-delete","DELETE"); remove.type="button"; remove.addEventListener("click",()=>{if(globalThis.confirm?.(`Delete “${event.name}”?`)) {deleteEvent(event.id);renderEvents();renderEventMetrics();}});
+    article.append(body);container.append(article);
+  });
 }
+function populateEventForm(item) { const form=document.getElementById("event-form"); if(!form)return; Object.entries(item).forEach(([key,value])=>{const field=form.elements.namedItem(key);if(field)field.value=value||"";}); form.dataset.editId=item.id; setText("event-form-title","EDIT EVENT"); form.scrollIntoView({behavior:"smooth",block:"center"}); }
+function renderEventMetrics(){ const stats=getEventStatistics(); Object.entries({"run-total":stats.total,"run-attended":stats.attended,"run-upcoming":stats.upcoming,"run-hackathons":stats.hackathons,"run-projects":stats.projects,"run-wins":stats.wins}).forEach(([id,value])=>setText(id,value)); }
 
 function renderProfiles() {
   const container = document.getElementById("social-links");
@@ -623,34 +678,22 @@ function handleEventSave(event) {
   event.preventDefault();
   const form = event.currentTarget;
   const values = new FormData(form);
-  const item = {
-    id: makeId(),
-    name: String(values.get("name")).trim(),
-    date: String(values.get("date")),
-    type: String(values.get("type")),
-    location: String(values.get("location")).trim(),
-    people: String(values.get("people")).trim(),
-    project: String(values.get("project")).trim(),
-    notes: String(values.get("notes")).trim(),
-    image: null
-  };
-  if (!item.name || !isValidDateKey(item.date)) return;
-  const nextState = { ...state, events: [...state.events, item] };
-  if (!journalStorage.save(nextState)) {
+  const item = Object.fromEntries([...values.entries()]);
+  try { const saved = form.dataset.editId ? updateEvent(form.dataset.editId,item) : addEvent(item);
+  if (!saved) {
     setText("event-status", "Could not save this event in the browser.");
     return;
   }
-  state = nextState;
+  delete form.dataset.editId; setText("event-form-title","Add an event");
   form.reset();
   renderEvents();
-  renderMetrics();
+  renderMetrics(); renderEventMetrics();
   setText("event-status", "EVENT ADDED TO YOUR FIELD NOTES.");
+  } catch(error) { setText("event-status",error.message); }
 }
 
 function removeEvent(id) {
-  const nextState = { ...state, events: state.events.filter((event) => event.id !== id) };
-  if (!journalStorage.save(nextState)) return;
-  state = nextState;
+  if (!deleteEvent(id)) return;
   renderEvents();
   renderMetrics();
 }
@@ -676,6 +719,7 @@ globalThis.Semester4Journal = {
   normalizeDailyRecord,
   restoreDailyForm,
   saveDailyRecord
+  ,addEvent, updateEvent, deleteEvent, getEventHistory, getEventStatistics
 };
 
 // ----- Start the page -----
@@ -685,9 +729,11 @@ function initializeApp() {
   renderMetrics();
   renderDailyForm();
   renderEvents();
+  renderEventMetrics();
   renderProfiles();
   document.getElementById("daily-form")?.addEventListener("submit", handleDailySave);
   document.getElementById("event-form")?.addEventListener("submit", handleEventSave);
+  ["filter-category","filter-status","filter-sort"].forEach((id)=>document.getElementById(id)?.addEventListener("change",renderEvents));
 }
 
 initializeApp();

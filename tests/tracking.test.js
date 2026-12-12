@@ -175,3 +175,44 @@ test("Goal progress uses matching manual units and does not turn problem counts 
   assert.equal(progress.codeforcesContests.percentage, null);
   assert.equal(progress.codechefContests.percentage, null);
 });
+
+test("Events support add, edit, delete, filtering, sorting, classification, and reload", () => {
+  const { api, storage } = createHarness();
+  api.saveDailyRecord("2026-12-25", entry({ dsa: 9 }));
+  const a = api.addEvent({ name:"Build night", category:"Hackathon", status:"Participated", startDate:"2026-12-20", endDate:"2026-12-21", projectName:"Orbit", outcome:"Winner" });
+  const b = api.addEvent({ name:"Future meetup", category:"Meetup", status:"Registered", startDate:"2026-12-30" });
+  assert.ok(a); assert.ok(b);
+  assert.equal(api.getEventHistory({category:"Meetup"}).length,1);
+  assert.deepEqual(Array.from(api.getEventHistory({sort:"desc"}), e=>e.id),[b,a]);
+  assert.deepEqual(Array.from(api.getEventHistory({referenceDate:"2026-12-25"}),e=>e.period),["past","upcoming"]);
+  assert.equal(api.getEventStatistics("2026-12-25").attended,1);
+  assert.equal(api.getEventStatistics("2026-12-25").upcoming,1);
+  assert.equal(api.getEventStatistics("2026-12-25").hackathons,1);
+  assert.equal(api.getEventStatistics("2026-12-25").projects,1);
+  assert.equal(api.getEventStatistics("2026-12-25").wins,1);
+  api.updateEvent(a,{name:"Build weekend", status:"Registered"});
+  assert.equal(api.getStateSnapshot().events.length,2);
+  assert.equal(api.getStateSnapshot().events[0].name,"Build weekend");
+  const refreshed=createHarness(storage);
+  assert.equal(refreshed.api.getStateSnapshot().events.length,2);
+  assert.equal(refreshed.api.getDailyRecord("2026-12-25").output.dsa,9);
+  assert.equal(refreshed.api.deleteEvent(a),true);
+  assert.equal(refreshed.api.getStateSnapshot().events.length,1);
+  assert.equal(refreshed.api.getDailyRecord("2026-12-25").output.dsa,9);
+});
+
+test("Event validation rejects missing names, invalid categories, and invalid date ranges", () => {
+  const { api } = createHarness();
+  assert.throws(()=>api.addEvent({category:"Other",status:"Interested",startDate:"2026-12-30"}),/name/);
+  assert.throws(()=>api.addEvent({name:"Bad",category:"Nope",status:"Interested",startDate:"2026-12-30"}),/category/);
+  assert.throws(()=>api.addEvent({name:"Bad",category:"Other",status:"Interested",startDate:"2026-02-30"}),/start date/);
+  assert.throws(()=>api.addEvent({name:"Bad",category:"Other",status:"Interested",startDate:"2026-12-30",endDate:"2026-12-29"}),/End date/);
+});
+
+test("Event records remain separate from legacy totals and daily event totals",()=>{
+  const seed=new Map([["semester4Data",JSON.stringify({events:4,dsa:7})]]);const {api}=createHarness(seed);
+  api.addEvent({name:"Registered only",category:"GDG",status:"Registered",startDate:"2027-01-02"});
+  assert.equal(api.getStatistics("2026-12-25").totals.dsa,7);
+  assert.equal(api.getStatistics("2026-12-25").totals.events,4);
+  assert.equal(api.getEventStatistics("2026-12-25").attended,0);
+});
