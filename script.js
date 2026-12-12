@@ -9,6 +9,9 @@ const GOALS = { dsa: 300, openSource: 10, codeforcesContests: 30, codechefContes
 const OUTPUT_FIELDS = ["dsa", "openSource", "codeforces", "codechef", "events"];
 const CHECKIN_FIELDS = ["dsa", "openSource", "codeforces", "codechef", "college", "event"];
 const REFLECTION_FIELDS = ["win", "challenge", "priority"];
+const GITHUB_CACHE_KEY = "semester4GitHub.public.v1";
+const GITHUB_USERNAME = "ananyaf07-bit";
+const GITHUB_API_BASE = "https://api.github.com";
 
 // Original field notes: deterministic by local calendar date, with no network request.
 const QUOTES = [
@@ -411,6 +414,73 @@ function getSemesterDay(date = new Date()) {
   return Math.max(daysApart + 1, 1);
 }
 
+// Provider boundary: future platforms can supply their own fetch/normalize/cache layer.
+function createPublicProvider({ username, storage = globalThis.localStorage, fetchImpl = globalThis.fetch, now = () => new Date().toISOString() }) {
+  const endpoints = {
+    profile: `${GITHUB_API_BASE}/users/${encodeURIComponent(username)}`,
+    repositories: `${GITHUB_API_BASE}/users/${encodeURIComponent(username)}/repos?sort=updated&per_page=10`,
+    events: `${GITHUB_API_BASE}/users/${encodeURIComponent(username)}/events/public?per_page=30`
+  };
+  const readCache = () => {
+    try { const parsed = JSON.parse(storage?.getItem(GITHUB_CACHE_KEY) || "null"); return parsed && parsed.data ? parsed : null; }
+    catch { return null; }
+  };
+  const writeCache = (snapshot) => { try { storage?.setItem(GITHUB_CACHE_KEY, JSON.stringify(snapshot)); } catch {} };
+  async function fetchResource(name, cached, force) {
+    const headers = { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" };
+    const etag = cached?.etags?.[name];
+    if (etag && !force) headers["If-None-Match"] = etag;
+    const response = await fetchImpl(endpoints[name], { headers });
+    if (response.status === 304 && cached?.data?.[name] !== undefined) return { value: cached.data[name], etag: etag || null };
+    const rateRemaining = response.headers?.get?.("X-RateLimit-Remaining");
+    const retryAfter = response.headers?.get?.("Retry-After");
+    let responseMessage = "";
+    if (response.status === 403 || response.status === 429) {
+      try { responseMessage = (await response.json())?.message || ""; } catch {}
+    }
+    const rateLimited = response.status === 429 || (response.status === 403 && (
+      rateRemaining === "0" || Boolean(retryAfter) || /rate limit|abuse detection/i.test(responseMessage)
+    ));
+    if (rateLimited) {
+      const error = new Error("GitHub API rate limit reached.");
+      error.code = "rate_limit";
+      error.retryAfter = retryAfter || null;
+      error.resetAt = response.headers?.get?.("X-RateLimit-Reset") || null;
+      throw error;
+    }
+    if (response.status === 404 && name === "profile") { const error = new Error("GitHub username was not found."); error.code = "invalid_username"; throw error; }
+    if (!response.ok) throw new Error(`GitHub request failed (${response.status}).`);
+    return { value: await response.json(), etag: response.headers?.get?.("ETag") || null };
+  }
+  async function sync({ force = false } = {}) {
+    const cached = readCache();
+    if (!force && cached?.fetchedAt && Date.now() - Date.parse(cached.fetchedAt) < 15 * 60 * 1000) return { ...cached, cached: true, error: null };
+    if (typeof fetchImpl !== "function") return { data: cached?.data || null, fetchedAt: cached?.fetchedAt || null, cached: Boolean(cached), error: "GitHub data is unavailable in this environment." };
+    try {
+      const names = Object.keys(endpoints);
+      const results = await Promise.allSettled(names.map((name) => fetchResource(name, cached, force)));
+      const failures = results.filter((result) => result.status === "rejected").map((result) => result.reason);
+      const rateLimit = failures.find((error) => error?.code === "rate_limit");
+      if (rateLimit) {
+        let detail = "Try again later.";
+        if (rateLimit.retryAfter) detail = `Try again in ${rateLimit.retryAfter} seconds.`;
+        else if (rateLimit.resetAt && Number.isFinite(Number(rateLimit.resetAt))) detail = `Try again after ${new Date(Number(rateLimit.resetAt) * 1000).toLocaleTimeString()}.`;
+        return { data: cached?.data || null, fetchedAt: cached?.fetchedAt || null, cached: Boolean(cached), rateLimited: true, error: `GitHub refresh was rate-limited. ${detail}` };
+      }
+      if (failures.length) throw failures[0];
+      const data = Object.fromEntries(names.map((name, index) => [name, results[index].value.value]));
+      const snapshot = { data, fetchedAt: now(), etags: Object.fromEntries(names.map((name, index) => [name, results[index].value.etag]).filter(([, etag]) => etag)) };
+      writeCache(snapshot);
+      return { ...snapshot, cached: false, rateLimited: false, error: null };
+    } catch (error) {
+      return { data: cached?.data || null, fetchedAt: cached?.fetchedAt || null, cached: Boolean(cached), error: error?.message || "Could not reach GitHub." };
+    }
+  }
+  return { sync, readCache };
+}
+
+const githubProvider = createPublicProvider({ username: GITHUB_USERNAME });
+
 // ----- UI rendering -----
 function setText(id, value) {
   const element = document.getElementById(id);
@@ -656,6 +726,70 @@ function renderProfiles() {
   });
 }
 
+const GITHUB_EVENT_TYPES = new Set(["PushEvent", "PullRequestEvent", "IssuesEvent", "CreateEvent", "WatchEvent"]);
+function describeGitHubEvent(event) {
+  const actor = event?.actor?.login || "Someone";
+  const repo = event?.repo?.name || "a repository";
+  const payload = event?.payload || {};
+  switch (event?.type) {
+    case "PushEvent": { const count = Array.isArray(payload.commits) ? payload.commits.length : Number(payload.size) || 0; return `${actor} pushed ${count || "some"} commit${count === 1 ? "" : "s"} to ${repo}`; }
+    case "PullRequestEvent": return `${actor} ${payload.action || "updated"} a pull request in ${repo}`;
+    case "IssuesEvent": return `${actor} ${payload.action || "updated"} an issue in ${repo}`;
+    case "CreateEvent": return `${actor} created ${payload.ref_type || "something"}${payload.ref ? ` ${payload.ref}` : ""} in ${repo}`;
+    case "WatchEvent": return `${actor} starred ${repo}`;
+    default: return `${actor} activity in ${repo}`;
+  }
+}
+function renderGitHub(snapshot) {
+  if (!snapshot?.data) return;
+  const { profile, repositories, events } = snapshot.data;
+  const count = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value)) ? String(Number(value)) : "—";
+  setText("github-repo-count", count(profile?.public_repos));
+  setText("github-followers", count(profile?.followers));
+  setText("github-following", count(profile?.following));
+  const profileLink = document.getElementById("github-profile-link");
+  if (profileLink) { profileLink.href = typeof profile?.html_url === "string" ? profile.html_url : `https://github.com/${GITHUB_USERNAME}`; profileLink.textContent = `@${profile?.login || GITHUB_USERNAME} ↗`; }
+  const reposContainer = document.getElementById("github-repositories");
+  if (reposContainer) {
+    reposContainer.replaceChildren();
+    const publicRepos = Array.isArray(repositories) ? repositories.filter((repo) => repo && repo.private !== true) : [];
+    if (!publicRepos.length) appendText(reposContainer, "p", "github-empty", "No public repositories to show.");
+    publicRepos.forEach((repo) => {
+      const card = document.createElement("a"); card.className = "github-repo"; card.href = typeof repo.html_url === "string" ? repo.html_url : `https://github.com/${GITHUB_USERNAME}/${encodeURIComponent(repo.name || "")}`; card.target = "_blank"; card.rel = "noopener noreferrer";
+      appendText(card, "h4", "", repo.name || "Untitled repository");
+      appendText(card, "p", "", repo.description || "No description provided.");
+      const meta = [repo.language || "Language not specified", `★ ${count(repo.stargazers_count)}`, repo.updated_at ? `Updated ${formatGitHubDate(repo.updated_at)}` : "Update date unavailable"];
+      appendText(card, "span", "github-meta", meta.join(" · ")); reposContainer.append(card);
+    });
+  }
+  const eventsContainer = document.getElementById("github-events");
+  if (eventsContainer) {
+    eventsContainer.replaceChildren();
+    const useful = Array.isArray(events) ? events.filter((event) => GITHUB_EVENT_TYPES.has(event?.type)).slice(0, 10) : [];
+    if (!useful.length) appendText(eventsContainer, "p", "github-empty", "No recent public events found.");
+    useful.forEach((event) => {
+      const row = document.createElement("article"); row.className = "github-event";
+      const link = document.createElement("a"); link.href = `https://github.com/${encodeURIComponent(event?.repo?.name || "")}`; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = describeGitHubEvent(event); row.append(link);
+      appendText(row, "time", "github-meta", event?.created_at ? formatGitHubDate(event.created_at) : "Date unavailable"); eventsContainer.append(row);
+    });
+  }
+  setText("github-refreshed", snapshot.fetchedAt ? `LAST REFRESHED · ${new Date(snapshot.fetchedAt).toLocaleString()}` : "Not synced yet");
+}
+function formatGitHubDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? "Date unavailable" : date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+}
+async function refreshGitHub(force = false) {
+  const status = document.getElementById("github-sync-status");
+  const button = document.getElementById("github-refresh");
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Syncing public GitHub data…";
+  const snapshot = await githubProvider.sync({ force });
+  renderGitHub(snapshot);
+  if (status) status.textContent = snapshot.error ? `${snapshot.error}${snapshot.data ? " Showing last successful sync." : " No cached data is available."}` : snapshot.cached ? "Showing recently synced public data." : "Public GitHub data synced.";
+  if (button) button.disabled = false;
+}
+
 // ----- Form actions -----
 function readDailyForm(form) {
   const checkins = Object.fromEntries(CHECKIN_FIELDS.map((name) => [
@@ -719,7 +853,8 @@ globalThis.Semester4Journal = {
   normalizeDailyRecord,
   restoreDailyForm,
   saveDailyRecord
-  ,addEvent, updateEvent, deleteEvent, getEventHistory, getEventStatistics
+  ,addEvent, updateEvent, deleteEvent, getEventHistory, getEventStatistics,
+  createPublicProvider, describeGitHubEvent, githubCacheKey: GITHUB_CACHE_KEY
 };
 
 // ----- Start the page -----
@@ -731,6 +866,12 @@ function initializeApp() {
   renderEvents();
   renderEventMetrics();
   renderProfiles();
+  if (document.getElementById("github-repositories")) {
+    const cached = githubProvider.readCache();
+    if (cached) renderGitHub(cached);
+    refreshGitHub(false);
+    document.getElementById("github-refresh")?.addEventListener("click", () => refreshGitHub(true));
+  }
   document.getElementById("daily-form")?.addEventListener("submit", handleDailySave);
   document.getElementById("event-form")?.addEventListener("submit", handleEventSave);
   ["filter-category","filter-status","filter-sort"].forEach((id)=>document.getElementById(id)?.addEventListener("change",renderEvents));

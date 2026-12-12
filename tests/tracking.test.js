@@ -216,3 +216,128 @@ test("Event records remain separate from legacy totals and daily event totals",(
   assert.equal(api.getStatistics("2026-12-25").totals.events,4);
   assert.equal(api.getEventStatistics("2026-12-25").attended,0);
 });
+
+function mockResponse(status, body, etag = '"v1"', extraHeaders = {}) {
+  const headers = { ETag: etag, ...extraHeaders };
+  return { status, ok: status >= 200 && status < 300, headers: { get(name) { return headers[name] ?? headers[name.toLowerCase()] ?? null; } }, async json() { return body; } };
+}
+function providerHarness(fetchImpl, seed = new Map()) {
+  const { api, storage } = createHarness(seed);
+  return { api, storage, provider: api.createPublicProvider({ username: "ananyaf07-bit", storage: {
+    getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+    setItem(key, value) { storage.set(key, String(value)); }
+  }, fetchImpl, now: () => "2026-12-13T00:00:00.000Z" }) };
+}
+function successfulFetch(calls = []) {
+  return async (url, options) => {
+    calls.push({ url, options });
+    if (url.includes("/repos?")) return mockResponse(200, [{ name: "journal", private: false }]);
+    if (url.includes("/events/public?")) return mockResponse(200, [{ type: "PushEvent" }]);
+    return mockResponse(200, { login: "ananyaf07-bit", public_repos: 1, followers: 2, following: 3 });
+  };
+}
+
+test("GitHub provider retrieves profile, repositories, and public activity with API headers", async () => {
+  const calls = [];
+  const { provider } = providerHarness(successfulFetch(calls));
+  const result = await provider.sync();
+  assert.equal(result.data.profile.login, "ananyaf07-bit");
+  assert.equal(result.data.repositories[0].name, "journal");
+  assert.equal(result.data.events[0].type, "PushEvent");
+  assert.equal(calls.length, 3);
+  assert.ok(calls[0].options.headers.Accept.includes("application/vnd.github+json"));
+  assert.equal(calls[0].options.headers["X-GitHub-Api-Version"], "2022-11-28");
+  assert.ok(calls.some((call) => call.url.includes("/repos?sort=updated&per_page=10")));
+  assert.ok(calls.some((call) => call.url.includes("/events/public?per_page=30")));
+});
+
+test("GitHub provider accepts an empty repository list", async () => {
+  const { provider } = providerHarness(async (url) => url.includes("/repos?") ? mockResponse(200, []) : url.includes("/events/") ? mockResponse(200, []) : mockResponse(200, {}));
+  assert.deepEqual(Array.from((await provider.sync()).data.repositories), []);
+});
+
+test("GitHub provider tolerates missing API fields", async () => {
+  const { provider } = providerHarness(async (url) => url.includes("/repos?") ? mockResponse(200, [{ name: "sparse" }]) : mockResponse(200, {}));
+  const result = await provider.sync();
+  assert.equal(result.data.profile.public_repos, undefined);
+  assert.equal(result.data.repositories[0].description, undefined);
+});
+
+test("GitHub provider reports network failure", async () => {
+  const { provider } = providerHarness(async () => { throw new Error("offline"); });
+  assert.match((await provider.sync()).error, /offline/);
+});
+
+test("GitHub requests run concurrently and a rate limit returns one cached state without overwriting storage", async () => {
+  const first = providerHarness(successfulFetch());
+  first.api.saveDailyRecord("2026-12-25", entry({ dsa: 12, events: 2 }));
+  first.api.addEvent({ name: "Unchanged event", category: "Meetup", status: "Registered", startDate: "2026-12-30" });
+  first.storage.set("semester4Data", JSON.stringify({ dsa: 9, openSource: 3, codeforces: 1, codechef: 2, events: 4 }));
+  await first.provider.sync();
+  const cacheBefore = first.storage.get(first.api.githubCacheKey);
+  const journalBefore = first.storage.get("semester4Journal.v1");
+  const legacyBefore = first.storage.get("semester4Data");
+  let calls = 0;
+  const started = new Set();
+  const { provider } = providerHarness(async (url) => {
+    calls++;
+    started.add(url.includes("/repos?") ? "repos" : url.includes("/events/") ? "events" : "profile");
+    return mockResponse(429, { message: "API rate limit exceeded" }, null, { "X-RateLimit-Remaining": "0", "Retry-After": "60" });
+  }, first.storage);
+  const result = await provider.sync({ force: true });
+  assert.equal(calls, 3);
+  assert.deepEqual(Array.from(started).sort(), ["events", "profile", "repos"]);
+  assert.equal(result.rateLimited, true);
+  assert.equal(result.error, "GitHub refresh was rate-limited. Try again in 60 seconds.");
+  assert.equal(result.cached, true);
+  assert.equal(result.data.profile.login, "ananyaf07-bit");
+  assert.equal(first.storage.get(first.api.githubCacheKey), cacheBefore);
+  assert.equal(first.storage.get("semester4Journal.v1"), journalBefore);
+  assert.equal(first.storage.get("semester4Data"), legacyBefore);
+  assert.equal(first.api.getDailyRecord("2026-12-25").output.dsa, 12);
+  assert.equal(first.api.getStateSnapshot().events[0].name, "Unchanged event");
+});
+
+test("GitHub recognizes a 403 rate limit from GitHub response headers", async () => {
+  const { provider } = providerHarness(async () => mockResponse(403, { message: "Forbidden" }, null, { "X-RateLimit-Remaining": "0", "X-RateLimit-Reset": "1800000000" }));
+  const result = await provider.sync();
+  assert.equal(result.rateLimited, true);
+  assert.match(result.error, /rate-limited/);
+});
+
+test("GitHub provider falls back to cached data after a failed request", async () => {
+  const first = providerHarness(successfulFetch());
+  await first.provider.sync();
+  const second = providerHarness(async () => { throw new Error("offline"); }, first.storage);
+  const result = await second.provider.sync({ force: true });
+  assert.equal(result.cached, true);
+  assert.equal(result.data.profile.login, "ananyaf07-bit");
+  assert.match(result.error, /offline/);
+});
+
+test("Manual GitHub refresh bypasses the freshness window", async () => {
+  let calls = 0;
+  const { provider } = providerHarness(async (url) => { calls++; return url.includes("/repos?") ? mockResponse(200, []) : url.includes("/events/") ? mockResponse(200, []) : mockResponse(200, {}); });
+  await provider.sync();
+  assert.equal(calls, 3);
+  await provider.sync();
+  assert.equal(calls, 3);
+  await provider.sync({ force: true });
+  assert.equal(calls, 6);
+});
+
+test("GitHub cache and sync preserve daily entries and event records", async () => {
+  const { api, storage, provider } = providerHarness(successfulFetch());
+  api.saveDailyRecord("2026-12-25", entry({ dsa: 7, openSource: 2, events: 1 }));
+  api.addEvent({ name: "Kept event", category: "Meetup", status: "Registered", startDate: "2026-12-30" });
+  const before = api.getStateSnapshot();
+  await provider.sync();
+  assert.equal(storage.has(api.githubCacheKey), true);
+  assert.deepEqual({ ...api.getStatistics("2026-12-25").totals }, { dsa: 7, openSource: 2, codeforces: 0, codechef: 0, events: 1 });
+  assert.equal(api.getStateSnapshot().events[0].name, before.events[0].name);
+});
+
+test("GitHub provider identifies an invalid username", async () => {
+  const { provider } = providerHarness(async () => mockResponse(404, {}));
+  assert.match((await provider.sync()).error, /username was not found/i);
+});
