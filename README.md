@@ -16,6 +16,12 @@ Codeforces uses its official anonymous public API in JSONP mode: `user.info?hand
 
 The solved count deduplicates accepted problems only within the latest 1,000 submissions. It is a bounded recent sample, not the account's all-time total. Recent accepted problems, their indices, ratings, and tags are shown when the API response includes those fields. Codeforces data does not change manual Codeforces counts, other provider caches, event records, or legacy totals.
 
+## V5 career command center
+
+Career skills, internship applications, open-source organisations and contributions, programme applications, projects, milestones, and weekly reviews are stored in the existing `semester4Journal.v1` record under schema version 3. The normalizer adds empty career collections when reading an older journal and preserves its existing daily records, events, totals, and integrations. Platform caches remain in their separate keys.
+
+Career metrics are derived from saved records and do not combine unrelated measures into a readiness percentage. JSON backup export includes journal/career records and the manually maintained CodeChef profile, strips credential-like fields, and excludes refetchable provider caches. Import validates the full backup and requires confirmation before replacing application data. Static assets use relative paths, so the site remains compatible with GitHub Pages. GitHub Pages has not been enabled or deployed as part of V5.
+
 ## CodeChef integration
 
 CodeChef does not document a general public statistics API. The public profile at `https://www.codechef.com/users/amaze_card_53` is linked in the dashboard, but profile-page scraping is not treated as a stable integration and no third-party relay is used. CodeChef's [FAQ](https://www.codechef.com/faq/) describes a user profile as public; this does not provide an API contract. The dashboard therefore marks all statistics as manually maintained, shows the current rating as **Unrated** until entered, and reports contest history as unavailable until manually added.

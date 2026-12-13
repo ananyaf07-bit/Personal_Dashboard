@@ -3,7 +3,7 @@
 
 const STORAGE_KEY = "semester4Journal.v1";
 const LEGACY_STORAGE_KEY = "semester4Data";
-const DATA_VERSION = 2;
+const DATA_VERSION = 3;
 const SEMESTER_START = "2026-12-25";
 const GOALS = { dsa: 300, openSource: 10, codeforcesContests: 30, codechefContests: 20 };
 const OUTPUT_FIELDS = ["dsa", "openSource", "codeforces", "codechef", "events"];
@@ -115,9 +115,13 @@ function emptyState() {
     events: [],
     // Old aggregate totals have no dates, so preserve them separately and never use them for streaks.
     legacyTotals: emptyLegacyTotals(),
-    integrations: { github: null, leetcode: null, codeforces: null, codechef: null }
+    integrations: { github: null, leetcode: null, codeforces: null, codechef: null },
+    career: emptyCareerData()
   };
 }
+
+const CAREER_COLLECTIONS = ["skills", "applications", "organisations", "contributions", "programmeApplications", "projects", "milestones", "weeklyReviews"];
+function emptyCareerData() { return Object.fromEntries(CAREER_COLLECTIONS.map((name) => [name, []])); }
 
 function safeNumber(value) {
   const number = Number(value);
@@ -151,6 +155,10 @@ function normalizeState(parsed) {
     teamMembers: event.teamMembers || "", networking: event.networking || event.people || "", technologies: event.technologies || "", projectName: event.projectName || event.project || "", projectDescription: event.projectDescription || "", projectUrl: event.projectUrl || "", outcome: event.outcome || "", achievements: event.achievements || "", reflection: event.reflection || event.notes || ""
   })) : [];
   normalized.integrations = { ...normalized.integrations, ...(parsed.integrations || {}) };
+  const oldCareer = parsed.career && typeof parsed.career === "object" ? parsed.career : {};
+  normalized.career = Object.fromEntries(CAREER_COLLECTIONS.map((name) => [name,
+    Array.isArray(oldCareer[name]) ? oldCareer[name].filter((item) => item && typeof item === "object" && !Array.isArray(item)).map((item) => ({ ...item, id: String(item.id || makeId()) })) : []
+  ]));
   normalized.legacyTotals = Object.fromEntries(
     Object.keys(normalized.legacyTotals).map((name) => [name, safeNumber(parsed.legacyTotals?.[name])])
   );
@@ -202,6 +210,333 @@ let state = journalStorage.load();
 
 function getStateSnapshot() {
   return JSON.parse(JSON.stringify(state));
+}
+
+const CAREER_REQUIRED = {
+  skills: ["name", "category", "status"], applications: ["company", "role", "status"],
+  organisations: ["name", "programme", "status"], contributions: ["repository", "status"],
+  programmeApplications: ["programme", "status"], projects: ["name", "status"],
+  milestones: ["title", "date"], weeklyReviews: ["weekOf"]
+};
+const CAREER_STATUSES = {
+  skills: ["Not Started", "Learning", "Practising", "Project Applied", "Completed"],
+  applications: ["Interested", "Preparing", "Applied", "Assessment", "Interview", "Offer", "Rejected", "Withdrawn"],
+  organisations: ["Exploring", "Interested", "Contributing", "Applied", "Accepted", "Inactive"],
+  contributions: ["Investigating", "In Progress", "PR Opened", "Changes Requested", "Merged", "Closed"],
+  programmeApplications: ["Researching", "Preparing", "Submitted", "Interview", "Accepted", "Rejected", "Withdrawn"],
+  projects: ["Planning", "In Progress", "Completed", "Deployed", "Archived"]
+};
+const CAREER_DATE_FIELDS = {
+  skills: ["startDate", "targetDate"], applications: ["applicationDate", "deadline"],
+  contributions: ["dateOpened", "dateMerged"], programmeApplications: ["applicationDate", "deadline"],
+  projects: ["startDate", "completionDate"], milestones: ["date"], weeklyReviews: ["weekOf"]
+};
+function normalizeCareerInput(collection, input) {
+  if (!CAREER_COLLECTIONS.includes(collection)) throw new Error("Unknown career collection.");
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("Enter a valid record.");
+  const item = { ...input };
+  for (const field of CAREER_REQUIRED[collection]) {
+    if (!String(item[field] || "").trim()) throw new Error(`${field} is required.`);
+    item[field] = String(item[field]).trim();
+  }
+  if (CAREER_STATUSES[collection] && !CAREER_STATUSES[collection].includes(item.status)) throw new Error("Choose a valid status.");
+  for (const field of CAREER_DATE_FIELDS[collection] || []) {
+    if (item[field] && !isValidDateKey(item[field])) throw new Error(`Enter a valid ${field}.`);
+    item[field] = item[field] || "";
+  }
+  for (const [key, value] of Object.entries(item)) {
+    if (key === "id" || key === "createdAt" || key === "updatedAt") continue;
+    if (value === null || value === undefined) item[key] = "";
+    else if (typeof value === "string") item[key] = value.trim();
+  }
+  return item;
+}
+function careerIdentity(collection, item) {
+  if (collection === "skills") return `${item.category.toLowerCase()}|${item.name.toLowerCase()}`;
+  if (collection === "projects") return item.name.toLowerCase();
+  if (collection === "organisations") return `${item.programme.toLowerCase()}|${item.name.toLowerCase()}`;
+  if (collection === "contributions" && item.prUrl) return item.prUrl.toLowerCase();
+  if (collection === "contributions" && item.issueUrl) return `${item.repository.toLowerCase()}|${item.issueUrl.toLowerCase()}`;
+  if (collection === "contributions" && item.prTitle) return `${item.repository.toLowerCase()}|${item.prTitle.toLowerCase()}|${item.dateOpened}`;
+  if (collection === "applications") return `${item.company.toLowerCase()}|${item.role.toLowerCase()}|${item.applicationDate}`;
+  if (collection === "programmeApplications") return `${item.programme.toLowerCase()}|${String(item.organisation || "").toLowerCase()}|${item.applicationDate}`;
+  if (collection === "weeklyReviews") return item.weekOf;
+  return null;
+}
+function addCareerRecord(collection, input) {
+  const item = normalizeCareerInput(collection, input);
+  const existing = state.career[collection];
+  if (item.id && CAREER_COLLECTIONS.some((name) => state.career[name].some((record) => record.id === item.id))) throw new Error("Record ID already exists.");
+  const identity = careerIdentity(collection, item);
+  if (identity && existing.some((record) => careerIdentity(collection, record) === identity)) throw new Error("A matching record already exists.");
+  const timestamp = new Date().toISOString();
+  const record = { ...item, id: String(item.id || makeId()), createdAt: item.createdAt || timestamp, updatedAt: timestamp };
+  if (collection === "applications") record.statusHistory = [{ status: record.status, date: record.applicationDate || localDateKey() }];
+  const nextState = { ...state, career: { ...state.career, [collection]: [...existing, record] } };
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return record.id;
+}
+function updateCareerRecord(collection, id, changes) {
+  if (!CAREER_COLLECTIONS.includes(collection)) throw new Error("Unknown career collection.");
+  const existing = state.career[collection];
+  const index = existing.findIndex((record) => record.id === id);
+  if (index < 0) return false;
+  const item = normalizeCareerInput(collection, { ...existing[index], ...changes, id });
+  const identity = careerIdentity(collection, item);
+  if (identity && existing.some((record, current) => current !== index && careerIdentity(collection, record) === identity)) throw new Error("A matching record already exists.");
+  const updatedAt = new Date().toISOString();
+  const records = [...existing];
+  const statusHistory = collection === "applications" && item.status !== existing[index].status
+    ? [...(Array.isArray(existing[index].statusHistory) ? existing[index].statusHistory : []), { status: item.status, date: localDateKey() }]
+    : existing[index].statusHistory;
+  records[index] = { ...existing[index], ...item, ...(collection === "applications" ? { statusHistory } : {}), id, updatedAt };
+  const nextState = { ...state, career: { ...state.career, [collection]: records } };
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return true;
+}
+function deleteCareerRecord(collection, id) {
+  if (!CAREER_COLLECTIONS.includes(collection)) throw new Error("Unknown career collection.");
+  const records = state.career[collection];
+  const nextRecords = records.filter((record) => record.id !== id);
+  if (nextRecords.length === records.length) return false;
+  const nextState = { ...state, career: { ...state.career, [collection]: nextRecords } };
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return true;
+}
+function listCareerRecords(collection, { status = "", category = "", sort = "date-desc", query = "" } = {}) {
+  if (!CAREER_COLLECTIONS.includes(collection)) return [];
+  const field = collection === "applications" ? "applicationDate" : collection === "skills" ? "name" : collection === "milestones" ? "date" : collection === "weeklyReviews" ? "weekOf" : "updatedAt";
+  return state.career[collection].filter((item) => (!status || item.status === status) && (!category || item.category === category) && (!query || JSON.stringify(item).toLowerCase().includes(query.toLowerCase())))
+    .slice().sort((a, b) => {
+      if (sort === "deadline-asc") return (a.deadline || "9999-12-31").localeCompare(b.deadline || "9999-12-31");
+      if (sort === "application-desc") return (b.applicationDate || "").localeCompare(a.applicationDate || "");
+      return String(b[field] || "").localeCompare(String(a[field] || ""));
+    }).map((item) => ({ ...item }));
+}
+function getCareerAnalytics(referenceDate = localDateKey()) {
+  const career = state.career;
+  const countByStatus = (items) => Object.fromEntries([...new Set([...items.map((item) => item.status).filter(Boolean)])].map((status) => [status, items.filter((item) => item.status === status).length]));
+  const upcomingDeadlines = [...career.applications, ...career.programmeApplications].filter((item) => isValidDateKey(item.deadline) && item.deadline >= referenceDate).sort((a, b) => a.deadline.localeCompare(b.deadline));
+  const usedSkills = new Set(career.projects.flatMap((project) => String(project.skills || "").split(/[,\n]/).map((skill) => skill.trim().toLowerCase()).filter(Boolean)));
+  return {
+    skillsByStatus: countByStatus(career.skills), skillsAppliedInProjects: career.skills.filter((skill) => usedSkills.has(skill.name.toLowerCase())).length,
+    applicationsByStatus: countByStatus(career.applications), upcomingDeadlines,
+    contributionsOpened: career.contributions.filter((item) => Boolean(item.prUrl || item.dateOpened) || ["PR Opened", "Changes Requested", "Merged"].includes(item.status)).length,
+    contributionsMerged: career.contributions.filter((item) => item.status === "Merged").length,
+    organisationsExplored: career.organisations.length,
+    projectsCompleted: career.projects.filter((item) => ["Completed", "Deployed"].includes(item.status)).length,
+    projectsDeployed: career.projects.filter((item) => item.status === "Deployed").length,
+    milestones: career.milestones.length
+  };
+}
+
+function exportApplicationData() {
+  const snapshot = getStateSnapshot();
+  const stripCredentials = (value) => {
+    if (Array.isArray(value)) return value.map(stripCredentials);
+    if (!value || typeof value !== "object") return value;
+    return Object.fromEntries(Object.entries(value).filter(([key]) => !/(token|password|cookie|secret|authorization|credential|api[_-]?key|private[_-]?key|session|^auth$)/i.test(key)).map(([key, nested]) => [key, stripCredentials(nested)]));
+  };
+  let codechefManual = null;
+  try {
+    const saved = JSON.parse(globalThis.localStorage?.getItem(CODECHEF_MANUAL_KEY) || "null");
+    if (saved?.data) codechefManual = { data: normalizeCodeChefStats(saved.data), updatedAt: saved.updatedAt || null, source: "manual" };
+  } catch {}
+  return JSON.stringify({ format: "semester4-command-center", schemaVersion: DATA_VERSION, exportedAt: new Date().toISOString(), data: stripCredentials(snapshot), ...(codechefManual ? { codechefManual: stripCredentials(codechefManual) } : {}) }, null, 2);
+}
+function importApplicationData(serialized, { confirmed = false } = {}) {
+  if (!confirmed) throw new Error("Confirm replacement before importing data.");
+  let backup;
+  try { backup = typeof serialized === "string" ? JSON.parse(serialized) : serialized; } catch { throw new Error("Backup is not valid JSON."); }
+  if (!backup || backup.format !== "semester4-command-center" || !Number.isInteger(backup.schemaVersion) || backup.schemaVersion > DATA_VERSION || !backup.data || typeof backup.data !== "object") throw new Error("Backup format or schema version is not supported.");
+  const candidate = normalizeState(backup.data);
+  if (!backup.data.days || typeof backup.data.days !== "object" || Array.isArray(backup.data.days) || !Array.isArray(backup.data.events)) throw new Error("Backup is missing required journal collections.");
+  for (const [dateKey, record] of Object.entries(backup.data.days)) {
+    if (!isValidDateKey(dateKey) || !record || typeof record !== "object" || Array.isArray(record)) throw new Error("Backup contains an invalid daily record.");
+  }
+  const eventIds = new Set();
+  for (const event of backup.data.events) {
+    if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error("Backup contains an invalid event record.");
+    validateEvent({ ...event, category: event.category || event.type || "Other", status: event.status || "Interested", startDate: event.startDate || event.date || "" });
+    if (event.id && eventIds.has(String(event.id))) throw new Error("Backup contains duplicate event IDs.");
+    if (event.id) eventIds.add(String(event.id));
+  }
+  const globalCareerIds = new Set();
+  for (const collection of CAREER_COLLECTIONS) {
+    if (backup.data.career && backup.data.career[collection] !== undefined && !Array.isArray(backup.data.career[collection])) throw new Error(`Backup ${collection} collection is invalid.`);
+    const rawRecords = backup.data.career?.[collection] || [];
+    const rawIds = new Set();
+    for (const record of rawRecords) {
+      if (!record || typeof record !== "object" || Array.isArray(record) || typeof record.id !== "string" || !record.id) throw new Error(`Backup ${collection} contains an invalid record ID.`);
+      if (rawIds.has(record.id) || globalCareerIds.has(record.id)) throw new Error(`Backup ${collection} contains a duplicate ID.`);
+      rawIds.add(record.id);
+      globalCareerIds.add(record.id);
+    }
+    const ids = new Set(), identities = new Set();
+    for (const item of candidate.career[collection]) {
+      normalizeCareerInput(collection, item);
+      if (!item.id || ids.has(item.id)) throw new Error(`Backup ${collection} contains a missing or duplicate ID.`);
+      ids.add(item.id);
+      const identity = careerIdentity(collection, item);
+      if (identity && identities.has(identity)) throw new Error(`Backup ${collection} contains duplicate records.`);
+      if (identity) identities.add(identity);
+    }
+  }
+  let normalizedCodeChef = null;
+  if (backup.codechefManual !== undefined && backup.codechefManual !== null) {
+    if (!backup.codechefManual.data || typeof backup.codechefManual.data !== "object" || Array.isArray(backup.codechefManual.data)) throw new Error("Backup CodeChef manual statistics are invalid.");
+    normalizedCodeChef = { data: normalizeCodeChefStats(backup.codechefManual.data), updatedAt: typeof backup.codechefManual.updatedAt === "string" ? backup.codechefManual.updatedAt : null, source: "manual" };
+  }
+  const previousState = state;
+  let previousCodeChef = null;
+  try { previousCodeChef = globalThis.localStorage?.getItem(CODECHEF_MANUAL_KEY) ?? null; } catch {}
+  if (!journalStorage.save(candidate)) throw new Error("Could not save imported data; existing data remains unchanged.");
+  if (normalizedCodeChef) {
+    try { globalThis.localStorage?.setItem(CODECHEF_MANUAL_KEY, JSON.stringify(normalizedCodeChef)); }
+    catch {
+      journalStorage.save(previousState);
+      try { if (previousCodeChef === null) globalThis.localStorage?.removeItem(CODECHEF_MANUAL_KEY); else globalThis.localStorage?.setItem(CODECHEF_MANUAL_KEY, previousCodeChef); } catch {}
+      throw new Error("Could not restore imported CodeChef data; existing journal data was restored.");
+    }
+  }
+  state = candidate;
+  return true;
+}
+
+const CAREER_CARD_FIELDS = {
+  skills: ["category", "status", "level", "startDate", "targetDate", "resources", "relatedProjects", "evidence", "notes"],
+  applications: ["role", "status", "applicationDate", "deadline", "workMode", "location", "requiredSkills", "resumeVersion", "interviewDates", "followUpDates", "url", "outcome", "notes", "statusHistory"],
+  organisations: ["programme", "status", "interestLevel", "repositoryUrl", "technologies", "projectIdeas", "issuesExplored", "mentor", "notes"],
+  contributions: ["repository", "status", "prTitle", "dateOpened", "dateMerged", "technologies", "issueUrl", "prUrl", "learningNotes"],
+  programmeApplications: ["status", "organisation", "applicationDate", "deadline", "proposal", "notes"],
+  projects: ["status", "category", "techStack", "startDate", "completionDate", "description", "githubUrl", "deploymentUrl", "features", "skills", "challenges", "imageRefs", "notes"],
+  milestones: ["date", "category", "url", "notes"],
+  weeklyReviews: ["learned", "built", "contributed", "applicationsCompleted", "achievement", "improvement", "nextPriority"]
+};
+const SKILL_STARTER_CATALOG = {
+  "Programming": ["Java", "Python", "Object-Oriented Programming"],
+  "DSA and Competitive Programming": ["Data Structures and Algorithms", "Problem-solving patterns", "Competitive Programming"],
+  "Backend Development": ["Spring Boot", "REST APIs", "PostgreSQL", "SQL", "JPA/Hibernate"],
+  "AI and Machine Learning": ["NumPy", "Pandas", "Scikit-learn", "PyTorch", "LLM APIs", "RAG", "AI Agents", "FastAPI"],
+  "Developer Tools": ["Git and GitHub", "Linux", "Docker", "Testing", "Cloud Fundamentals"]
+};
+function renderSkillSuggestions() {
+  const host = document.getElementById("skill-suggestions"); if (!host) return;
+  host.replaceChildren();
+  const heading = document.createElement("p"); heading.className = "eyebrow"; heading.textContent = "STARTER SKILLS · ADD ONLY WHAT YOU ARE PURSUING"; host.append(heading);
+  for (const [category, skills] of Object.entries(SKILL_STARTER_CATALOG)) {
+    const group = document.createElement("div"); group.className = "skill-suggestion-group"; appendText(group, "strong", "", category);
+    skills.forEach((name) => {
+      if (state.career.skills.some((skill) => skill.name.toLowerCase() === name.toLowerCase() && skill.category === category)) return;
+      const button = document.createElement("button"); button.type = "button"; button.textContent = `+ ${name}`; button.dataset.skillName = name; button.dataset.skillCategory = category; group.append(button);
+    });
+    if (group.querySelector("button")) host.append(group);
+  }
+}
+function careerTitle(collection, item) { return item.name || item.company || item.title || item.programme || item.repository || item.weekOf || "Career record"; }
+function renderCareerCollection(collection, options = {}) {
+  const hostId = collection === "programmeApplications" ? "programme-applications-list" : `${collection}-list`;
+  const host = document.getElementById(hostId); if (!host) return;
+  host.replaceChildren();
+  const records = listCareerRecords(collection, options);
+  if (!records.length) {
+    appendText(host, "p", "career-empty", collection === "applications" ? "No opportunities recorded yet. Save one as Interested or Preparing to start your pipeline." : `No ${collection === "weeklyReviews" ? "weekly reviews" : collection} recorded yet.`);
+    return;
+  }
+  records.forEach((item) => {
+    const card = document.createElement("article"); card.className = "career-card";
+    const heading = document.createElement("div"); heading.className = "career-card-heading";
+    appendText(heading, "h3", "", careerTitle(collection, item)); if (item.status) appendText(heading, "span", "career-status", item.status); card.append(heading);
+    const details = document.createElement("dl"); details.className = "career-card-details";
+    for (const field of CAREER_CARD_FIELDS[collection] || []) {
+      const value = item[field]; if (value === null || value === undefined || value === "") continue;
+      const row = document.createElement("div"), term = document.createElement("dt"), description = document.createElement("dd");
+      term.textContent = field.replace(/([A-Z])/g, " $1");
+      if (["url", "repositoryUrl", "issueUrl", "prUrl", "githubUrl", "deploymentUrl", "evidence"].includes(field) && /^https:\/\//i.test(value)) {
+        const anchor = document.createElement("a"); anchor.href = value; anchor.target = "_blank"; anchor.rel = "noopener noreferrer"; anchor.textContent = value; description.append(anchor);
+      } else if (field === "statusHistory" && Array.isArray(value)) description.textContent = value.map((entry) => `${entry.status} · ${entry.date}`).join(" → ");
+      else description.textContent = String(value);
+      row.append(term, description); details.append(row);
+    }
+    card.append(details);
+    const actions = document.createElement("div"); actions.className = "career-card-actions";
+    for (const action of ["edit", "delete"]) { const button = document.createElement("button"); button.type = "button"; button.textContent = action.toUpperCase(); button.dataset.careerAction = action; button.dataset.collection = collection; button.dataset.id = item.id; actions.append(button); }
+    card.append(actions); host.append(card);
+  });
+}
+function renderCareerDashboard() {
+  const snapshot = getStateSnapshot(), stats = getCareerAnalytics(), metrics = document.getElementById("career-metrics");
+  if (metrics) {
+    metrics.replaceChildren();
+    const entries = [["Skills in roadmap", snapshot.career.skills.length], ["Applied opportunities", snapshot.career.applications.filter((item) => item.status === "Applied" || ["Assessment", "Interview", "Offer", "Rejected", "Withdrawn"].includes(item.status)).length], ["Projects completed", stats.projectsCompleted], ["Projects deployed", stats.projectsDeployed], ["Organisations explored", stats.organisationsExplored], ["PRs opened", stats.contributionsOpened], ["PRs merged", stats.contributionsMerged]];
+    entries.forEach(([label, value]) => { const card = document.createElement("article"); card.className = "career-metric"; appendText(card, "strong", "", String(value)); appendText(card, "span", "", label); metrics.append(card); });
+  }
+  const current = document.getElementById("career-current-skills");
+  if (current) { current.replaceChildren(); const items = snapshot.career.skills.filter((item) => ["Learning", "Practising", "Project Applied"].includes(item.status)); if (!items.length) appendText(current, "p", "career-empty", "No active skills yet. Start with the roadmap below."); items.slice(0, 6).forEach((item) => appendText(current, "p", "career-compact-row", `${item.name} · ${item.status}`)); }
+  const deadlines = document.getElementById("career-upcoming");
+  if (deadlines) { deadlines.replaceChildren(); if (!stats.upcomingDeadlines.length) appendText(deadlines, "p", "career-empty", "No upcoming application deadlines recorded."); stats.upcomingDeadlines.slice(0, 6).forEach((item) => appendText(deadlines, "p", "career-compact-row", `${item.company || item.programme} · ${item.deadline}`)); }
+  const milestones = document.getElementById("career-milestones");
+  if (milestones) { milestones.replaceChildren(); const recent = snapshot.career.milestones.slice().sort((a, b) => b.date.localeCompare(a.date)); if (!recent.length) appendText(milestones, "p", "career-empty", "Milestones appear here when recorded."); recent.slice(0, 6).forEach((item) => appendText(milestones, "p", "career-compact-row", `${item.date} · ${item.title}`)); }
+}
+function renderCareer() {
+  renderCareerDashboard();
+  renderSkillSuggestions();
+  renderCareerCollection("skills", { category: document.getElementById("skills-category-filter")?.value || "" });
+  renderCareerCollection("applications", { status: document.getElementById("applications-status-filter")?.value || "", sort: document.getElementById("applications-sort")?.value || "deadline-asc" });
+  ["organisations", "contributions", "programmeApplications", "milestones", "weeklyReviews"].forEach((collection) => renderCareerCollection(collection));
+  renderCareerCollection("projects", { category: document.getElementById("projects-category-filter")?.value || "", status: document.getElementById("projects-status-filter")?.value || "" });
+  const groups = getCareerAnalytics();
+  const skillStats = document.getElementById("skills-summary"); if (skillStats) skillStats.textContent = Object.entries(groups.skillsByStatus).map(([status, count]) => `${status}: ${count}`).join(" · ") || "No skills recorded";
+  const appStats = document.getElementById("applications-summary"); if (appStats) appStats.textContent = ["Interested", "Preparing", "Applied", "Assessment", "Interview", "Offer", "Rejected", "Withdrawn"].map((status) => `${status}: ${groups.applicationsByStatus[status] || 0}`).join(" · ");
+}
+function handleCareerForm(event) {
+  event.preventDefault(); const form = event.currentTarget, collection = form.dataset.collection, values = Object.fromEntries(new FormData(form).entries());
+  try {
+    const saved = form.dataset.editId ? updateCareerRecord(collection, form.dataset.editId, values) : addCareerRecord(collection, values);
+    if (!saved) throw new Error("Could not save this record in this browser's local storage.");
+    form.reset(); delete form.dataset.editId;
+    const submit = form.querySelector("button[type='submit']"); if (submit) submit.textContent = `SAVE ${collection.replace(/([A-Z])/g, " $1").toUpperCase()}`;
+    const cancel = form.querySelector(".career-cancel"); if (cancel) cancel.hidden = true;
+    const status = form.querySelector(".career-form-status"); if (status) status.textContent = "Career record saved.";
+    renderCareer();
+  } catch (error) { const status = form.querySelector(".career-form-status"); if (status) status.textContent = error.message; }
+}
+function handleCareerListAction(event) {
+  const suggestion = event.target.closest("[data-skill-name]");
+  if (suggestion) {
+    try { if (!addCareerRecord("skills", { name: suggestion.dataset.skillName, category: suggestion.dataset.skillCategory, status: "Not Started" })) throw new Error("Could not save this skill in local storage."); renderCareer(); }
+    catch (error) { const status = document.getElementById("skills-summary"); if (status) status.textContent = error.message; }
+    return;
+  }
+  const button = event.target.closest("[data-career-action]"); if (!button) return;
+  const { collection, id, careerAction } = button.dataset;
+  if (careerAction === "delete") {
+    if (!window.confirm("Delete this career record? This cannot be undone unless you have a backup.")) return;
+    if (deleteCareerRecord(collection, id)) renderCareer();
+    else setText("backup-status", "Could not delete the record from local storage.");
+    return;
+  }
+  const record = state.career[collection].find((item) => item.id === id), form = document.getElementById(`career-form-${collection}`); if (!record || !form) return;
+  form.dataset.editId = id;
+  Object.entries(record).forEach(([name, value]) => { const field = form.elements.namedItem(name); if (field && !["id", "createdAt", "updatedAt"].includes(name)) field.value = value ?? ""; });
+  const submit = form.querySelector("button[type='submit']"); if (submit) submit.textContent = "UPDATE RECORD";
+  const cancel = form.querySelector(".career-cancel"); if (cancel) cancel.hidden = false;
+  form.scrollIntoView({ behavior: "smooth", block: "center" });
+}
+function exportBackupFile() {
+  const blob = new Blob([exportApplicationData()], { type: "application/json" }), url = URL.createObjectURL(blob), anchor = document.createElement("a");
+  anchor.href = url; anchor.download = `semester4-command-center-${localDateKey()}.json`; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+async function importBackupFile(event) {
+  const input = event.currentTarget, file = input.files?.[0]; if (!file) return;
+  const status = document.getElementById("backup-status");
+  try {
+    const serialized = await file.text();
+    if (!window.confirm("Importing this backup will replace this browser's journal and career records. Provider caches are kept separately. Continue?")) { if (status) status.textContent = "Import cancelled; existing data was not changed."; return; }
+    importApplicationData(serialized, { confirmed: true }); renderMetrics(); renderDailyForm(); renderEvents(); renderEventMetrics(); renderCareer(); renderCodeChef();
+    if (status) status.textContent = "Backup imported successfully.";
+  } catch (error) { if (status) status.textContent = error.message; }
+  finally { input.value = ""; }
 }
 
 // ----- Daily record management -----
@@ -1286,7 +1621,11 @@ globalThis.Semester4Journal = {
   leetcodeCacheKey: LEETCODE_CACHE_KEY,
   createCodeforcesProvider, normalizeCodeforcesData, requestCodeforcesJsonp, codeforcesCacheKey: CODEFORCES_CACHE_KEY,
   createCodeChefProvider, normalizeCodeChefStats, createCodeChefManualStore,
-  codechefManualKey: CODECHEF_MANUAL_KEY, codechefPublicCacheKey: CODECHEF_PUBLIC_CACHE_KEY
+  codechefManualKey: CODECHEF_MANUAL_KEY, codechefPublicCacheKey: CODECHEF_PUBLIC_CACHE_KEY,
+  careerCollections: CAREER_COLLECTIONS.slice(), normalizeCareerInput,
+  addCareerRecord, updateCareerRecord, deleteCareerRecord, listCareerRecords, getCareerAnalytics,
+  skillStarterCatalog: SKILL_STARTER_CATALOG,
+  exportApplicationData, importApplicationData, storageKey: STORAGE_KEY, dataVersion: DATA_VERSION
 };
 
 // ----- Start the page -----
@@ -1321,6 +1660,16 @@ function initializeApp() {
     document.getElementById("codechef-refresh")?.addEventListener("click", () => renderCodeChef(codechefManualStore.read()));
     document.getElementById("codechef-stats-form")?.addEventListener("submit", saveCodeChefStats);
     document.getElementById("codechef-contest-form")?.addEventListener("submit", saveCodeChefContest);
+  }
+  if (document.getElementById("career-metrics")) {
+    renderCareer();
+    document.querySelectorAll(".career-form").forEach((form) => form.addEventListener("submit", handleCareerForm));
+    document.querySelectorAll(".career-cancel").forEach((button) => button.addEventListener("click", () => { const form = button.closest("form"); form.reset(); delete form.dataset.editId; button.hidden = true; const submit = form.querySelector("button[type='submit']"); if (submit) submit.textContent = `SAVE ${form.dataset.collection.replace(/([A-Z])/g, " $1").toUpperCase()}`; }));
+    document.addEventListener("click", handleCareerListAction);
+    ["skills-category-filter", "projects-category-filter", "projects-status-filter"].forEach((id) => document.getElementById(id)?.addEventListener("change", renderCareer));
+    ["applications-status-filter", "applications-sort"].forEach((id) => document.getElementById(id)?.addEventListener("change", renderCareer));
+    document.getElementById("backup-export")?.addEventListener("click", exportBackupFile);
+    document.getElementById("backup-import")?.addEventListener("change", importBackupFile);
   }
   document.getElementById("daily-form")?.addEventListener("submit", handleDailySave);
   document.getElementById("event-form")?.addEventListener("submit", handleEventSave);

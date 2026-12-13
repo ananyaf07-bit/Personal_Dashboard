@@ -763,3 +763,132 @@ test("CodeChef integration preserves journal, event, legacy and all other provid
   assert.deepEqual({ ...api.getStatistics("2026-12-25").totals }, totals);
   assert.equal(api.getStateSnapshot().events[0].name, eventName);
 });
+
+const careerSamples = {
+  skills: { name: "Java", category: "Programming", status: "Learning", level: "Beginner", startDate: "2026-12-01", targetDate: "2027-03-01" },
+  applications: { company: "Northstar", role: "Backend Intern", status: "Applied", applicationDate: "2027-01-02", deadline: "2027-02-01" },
+  organisations: { name: "Example Org", programme: "Google Summer of Code 2027", status: "Exploring" },
+  contributions: { repository: "org/project", status: "PR Opened", prUrl: "https://github.com/org/project/pull/1" },
+  programmeApplications: { programme: "LFX Mentorship", status: "Preparing" },
+  projects: { name: "Career Board", status: "Deployed", category: "Personal", skills: "Java, REST APIs", deploymentUrl: "https://example.com" },
+  milestones: { title: "First interview", date: "2027-02-03", category: "Interview" },
+  weeklyReviews: { weekOf: "2027-01-04", learned: "Testing", applicationsCompleted: "2" }
+};
+
+test("Career collections support validated CRUD, unique IDs, persistence and isolated deletion", () => {
+  const first = createHarness();
+  const ids = {};
+  for (const collection of first.api.careerCollections) ids[collection] = first.api.addCareerRecord(collection, careerSamples[collection]);
+  assert.ok(Object.values(ids).every(Boolean));
+  assert.throws(() => first.api.addCareerRecord("skills", careerSamples.skills), /matching record already exists/i);
+  assert.throws(() => first.api.addCareerRecord("applications", { role: "Missing company", status: "Applied" }), /company is required/i);
+  assert.throws(() => first.api.addCareerRecord("milestones", { title: "Bad date", date: "2027-02-30" }), /valid date/i);
+  assert.equal(first.api.updateCareerRecord("skills", ids.skills, { status: "Project Applied", level: "Intermediate" }), true);
+  assert.equal(first.api.listCareerRecords("skills")[0].level, "Intermediate");
+  assert.equal(first.api.updateCareerRecord("applications", ids.applications, { status: "Interview" }), true);
+  assert.deepEqual(Array.from(first.api.listCareerRecords("applications")[0].statusHistory, (entry) => entry.status), ["Applied", "Interview"]);
+  assert.equal(first.api.deleteCareerRecord("skills", ids.skills), true);
+  assert.equal(first.api.listCareerRecords("skills").length, 0);
+  assert.equal(first.api.listCareerRecords("projects").length, 1);
+  const reloaded = createHarness(first.storage);
+  assert.equal(reloaded.api.listCareerRecords("projects")[0].id, ids.projects);
+  assert.equal(reloaded.api.listCareerRecords("weeklyReviews")[0].weekOf, "2027-01-04");
+  for (const collection of first.api.careerCollections.filter((name) => !["skills"].includes(name))) {
+    assert.equal(reloaded.api.updateCareerRecord(collection, ids[collection], { notes: "Edited independently" }), true, `${collection} updates by ID`);
+    assert.equal(reloaded.api.deleteCareerRecord(collection, ids[collection]), true, `${collection} deletes by ID`);
+  }
+  assert.equal(reloaded.api.listCareerRecords("skills").length, 0);
+});
+
+test("Career filters, sorting, local-date deadlines and analytics derive from saved records", () => {
+  const { api } = createHarness();
+  api.addCareerRecord("skills", { ...careerSamples.skills });
+  api.addCareerRecord("skills", { name: "REST APIs", category: "Backend Development", status: "Completed" });
+  api.addCareerRecord("applications", { ...careerSamples.applications, company: "Later", deadline: "2027-03-01" });
+  api.addCareerRecord("applications", { ...careerSamples.applications, company: "Soon", status: "Interview", deadline: "2027-01-10" });
+  api.addCareerRecord("organisations", careerSamples.organisations);
+  api.addCareerRecord("contributions", careerSamples.contributions);
+  api.addCareerRecord("contributions", { repository: "org/other", status: "Merged" });
+  api.addCareerRecord("projects", careerSamples.projects);
+  api.addCareerRecord("milestones", careerSamples.milestones);
+  assert.equal(api.listCareerRecords("skills", { category: "Programming" }).length, 1);
+  assert.equal(api.listCareerRecords("applications", { status: "Interview", sort: "deadline-asc" })[0].company, "Soon");
+  const analytics = api.getCareerAnalytics("2027-01-08");
+  assert.equal(analytics.skillsByStatus.Learning, 1);
+  assert.equal(analytics.skillsAppliedInProjects, 2);
+  assert.equal(analytics.applicationsByStatus.Applied, 1);
+  assert.equal(analytics.upcomingDeadlines[0].company, "Soon");
+  assert.equal(analytics.contributionsOpened, 2);
+  assert.equal(analytics.contributionsMerged, 1);
+  assert.equal(analytics.organisationsExplored, 1);
+  assert.equal(analytics.projectsCompleted, 1);
+  assert.equal(analytics.projectsDeployed, 1);
+  assert.equal(analytics.milestones, 1);
+});
+
+test("Career backup export/import round-trips all journal collections and requires confirmation", () => {
+  const source = createHarness();
+  source.api.saveDailyRecord("2026-12-25", entry({ dsa: 6, openSource: 2 }));
+  source.api.addEvent({ name: "Career meetup", category: "Meetup", status: "Registered", startDate: "2027-01-15" });
+  source.api.createCodeChefManualStore().save({ currentRating: 1540, highestRating: 1600, ratedContests: 8 });
+  source.api.addCareerRecord("skills", { ...careerSamples.skills, authToken: "must-not-export" });
+  for (const collection of source.api.careerCollections.slice(1)) source.api.addCareerRecord(collection, careerSamples[collection]);
+  const exported = source.api.exportApplicationData();
+  assert.equal(exported.includes("must-not-export"), false);
+  const destination = createHarness(new Map([
+    ["semester4GitHub.public.v1", "keep-github"], ["semester4LeetCode.public.v1", "keep-leetcode"],
+    ["semester4Codeforces.public.v1", "keep-codeforces"], ["semester4CodeChef.public.v1", "keep-codechef-cache"],
+    ["semester4CodeChef.manual.v1", JSON.stringify({ data: { currentRating: 900 }, updatedAt: "before" })]
+  ]));
+  assert.throws(() => destination.api.importApplicationData(exported), /confirm replacement/i);
+  assert.equal(destination.api.importApplicationData(exported, { confirmed: true }), true);
+  assert.deepEqual({ ...destination.api.getDailyRecord("2026-12-25").output }, { dsa: 6, openSource: 2, codeforces: 0, codechef: 0, events: 0 });
+  assert.equal(destination.api.getStateSnapshot().events[0].name, "Career meetup");
+  for (const collection of source.api.careerCollections) assert.equal(destination.api.listCareerRecords(collection).length, 1);
+  assert.equal(destination.storage.get("semester4GitHub.public.v1"), "keep-github");
+  assert.equal(destination.storage.get("semester4LeetCode.public.v1"), "keep-leetcode");
+  assert.equal(destination.storage.get("semester4Codeforces.public.v1"), "keep-codeforces");
+  assert.equal(destination.storage.get("semester4CodeChef.public.v1"), "keep-codechef-cache");
+  assert.equal(destination.api.createCodeChefManualStore().read().data.currentRating, 1540);
+  assert.equal(destination.api.getStateSnapshot().version, destination.api.dataVersion);
+});
+
+test("Invalid career backup is rejected without replacing existing records or provider caches", () => {
+  const { api, storage } = createHarness(new Map([["semester4GitHub.public.v1", "safe-cache"]]));
+  api.addCareerRecord("projects", careerSamples.projects);
+  const before = storage.get(api.storageKey);
+  const bad = { format: "semester4-command-center", schemaVersion: api.dataVersion, data: { days: { "2027-02-30": {} }, events: [], career: {} } };
+  assert.throws(() => api.importApplicationData(bad, { confirmed: true }), /invalid daily record/i);
+  assert.equal(storage.get(api.storageKey), before);
+  assert.equal(storage.get("semester4GitHub.public.v1"), "safe-cache");
+  assert.equal(api.listCareerRecords("projects").length, 1);
+});
+
+test("Version 2 journals gain empty career collections in memory without losing existing data", () => {
+  const version2 = {
+    version: 2,
+    days: { "2026-12-25": entry({ dsa: 11, codechef: 3 }) },
+    events: [{ id: "event-kept", name: "Existing event", category: "Meetup", status: "Registered", startDate: "2027-01-10" }],
+    legacyTotals: { dsa: 20, openSource: 4, codeforces: 2, codechef: 7, events: 1 },
+    integrations: { github: { kept: true } }
+  };
+  const seed = new Map([["semester4Journal.v1", JSON.stringify(version2)], ["semester4GitHub.public.v1", "provider-cache"]]);
+  const { api, storage } = createHarness(seed);
+  assert.equal(api.getStateSnapshot().version, api.dataVersion);
+  assert.deepEqual(Array.from(api.careerCollections), ["skills", "applications", "organisations", "contributions", "programmeApplications", "projects", "milestones", "weeklyReviews"]);
+  assert.equal(api.getDailyRecord("2026-12-25").output.dsa, 11);
+  assert.equal(api.getStateSnapshot().events[0].id, "event-kept");
+  assert.equal(api.getStateSnapshot().legacyTotals.codechef, 7);
+  assert.equal(storage.get("semester4Journal.v1"), JSON.stringify(version2));
+  assert.equal(storage.get("semester4GitHub.public.v1"), "provider-cache");
+});
+
+test("Skill starter catalog contains the requested initial roadmap", () => {
+  const { api } = createHarness();
+  const catalog = api.skillStarterCatalog;
+  assert.deepEqual(Array.from(catalog.Programming), ["Java", "Python", "Object-Oriented Programming"]);
+  assert.deepEqual(Array.from(catalog["DSA and Competitive Programming"]), ["Data Structures and Algorithms", "Problem-solving patterns", "Competitive Programming"]);
+  assert.deepEqual(Array.from(catalog["Backend Development"]), ["Spring Boot", "REST APIs", "PostgreSQL", "SQL", "JPA/Hibernate"]);
+  assert.deepEqual(Array.from(catalog["AI and Machine Learning"]), ["NumPy", "Pandas", "Scikit-learn", "PyTorch", "LLM APIs", "RAG", "AI Agents", "FastAPI"]);
+  assert.deepEqual(Array.from(catalog["Developer Tools"]), ["Git and GitHub", "Linux", "Docker", "Testing", "Cloud Fundamentals"]);
+});
