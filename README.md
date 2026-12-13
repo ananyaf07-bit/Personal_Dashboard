@@ -1,6 +1,18 @@
-# Semester 4 Command Center
+# Command Center
 
-Static HTML, CSS and JavaScript journal with local daily tracking, analytics, event records, and read-only public platform integrations.
+**Your personal academic and career operating system.**
+
+Command Center is intended to follow its owner throughout the BTech journey, rather than being replaced each semester. It is a static HTML, CSS and JavaScript application with local tracking, analytics, career records, and read-only public platform integrations. Semester plans are starting directions that can be reconsidered at each semester boundary.
+
+| Semester | Starting focus |
+| --- | --- |
+| 4 | DSA, competitive programming, open source, internships |
+| 5 | GATE preparation, advanced development, AI/ML |
+| 6 | Internships, research, projects, placements |
+| 7 | Placement preparation, advanced specialisation |
+| 8 | Final-year project, placements, graduation |
+
+The long-term model separates permanent profile, skills, projects, achievements, and career records from semester-specific goals, activity, milestones, and reviews. The current application still reads and writes its established local journal and provider-cache keys (including their historical `semester4…` names); this identity update does not rename, migrate, or remove browser data. Multi-semester workspaces are an incremental architectural direction, not yet an implemented data migration.
 
 ## LeetCode integration dependency
 
