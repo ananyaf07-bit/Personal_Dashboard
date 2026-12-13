@@ -938,3 +938,79 @@ test("V5.1 provider status distinguishes successful, cached and stale failure st
   assert.match(api.providerStatusMessage("GitHub", { cached: true, data: {}, fetchedAt: "2026-12-14T10:00:00Z", error: "Rate limited" }), /Rate limited\. Showing cached data/);
   assert.match(api.providerStatusMessage("GitHub", { error: "Network failure" }), /No cached data is available/);
 });
+
+test("V5.2 migrates existing journal data into one Semester 4 workspace without writing on read", () => {
+  const legacy = {
+    version: 3,
+    days: { "2026-12-25": entry({ dsa: 6, openSource: 2, codeforces: 1, events: 1, checkins: { dsa: true }, reflection: { win: "First day" } }) },
+    events: [{ id: "s4-event", name: "Semester event", category: "Meetup", status: "Registered", startDate: "2026-12-30" }],
+    legacyTotals: { dsa: 13, openSource: 3, codeforces: 4, codechef: 2, events: 1 },
+    integrations: { github: { preserved: true } },
+    career: { skills: [{ id: "skill-kept", name: "Java", category: "Programming", status: "Learning" }], milestones: [{ id: "career-milestone", title: "First PR", date: "2026-12-20" }], weeklyReviews: [{ id: "career-review", weekOf: "2026-12-21" }] }
+  };
+  const raw = JSON.stringify(legacy);
+  const keys = ["semester4GitHub.public.v1", "semester4LeetCode.public.v1", "semester4Codeforces.public.v1", "semester4CodeChef.manual.v1"];
+  const seed = new Map([["semester4Journal.v1", raw], ...keys.map((key) => [key, `${key}-cached`])]);
+  const { api, storage } = createHarness(seed);
+  const workspace = api.getCurrentSemesterSnapshot();
+  assert.equal(api.activeSemesterId, "semester-4");
+  assert.equal(workspace.name, "Semester 4");
+  assert.equal(workspace.startDate, "2026-12-25");
+  assert.equal(workspace.days["2026-12-25"].output.dsa, 6);
+  assert.equal(workspace.events[0].id, "s4-event");
+  assert.equal(workspace.legacyTotals.dsa, 13);
+  assert.equal(api.getStatistics("2026-12-25").totals.dsa, 19);
+  assert.equal(api.getStateSnapshot().career.skills[0].id, "skill-kept");
+  assert.equal(api.getStateSnapshot().career.milestones[0].id, "career-milestone");
+  assert.equal(api.getStateSnapshot().career.weeklyReviews[0].id, "career-review");
+  assert.equal(storage.get("semester4Journal.v1"), raw, "reading old data does not silently write a migration");
+  for (const key of keys) assert.equal(storage.get(key), seed.get(key));
+
+  api.saveDailyRecord("2026-12-26", entry({ dsa: 1 }));
+  const written = JSON.parse(storage.get("semester4Journal.v1"));
+  assert.equal(written.version, 4);
+  assert.equal(written.activeSemesterId, "semester-4");
+  assert.equal(Object.hasOwn(written, "days"), false);
+  assert.equal(Object.hasOwn(written, "events"), false);
+  assert.deepEqual(Object.keys(written.semesters), ["semester-4"]);
+  assert.equal(written.semesters["semester-4"].days["2026-12-25"].output.dsa, 6);
+  assert.equal(written.semesters["semester-4"].days["2026-12-26"].output.dsa, 1);
+  assert.equal(written.semesters["semester-4"].events.length, 1, "events move once into the workspace");
+});
+
+test("V5.2 semester goals, milestones and reviews stay separate from career records", () => {
+  const { api, storage } = createHarness(new Map([["semester4GitHub.public.v1", "provider-cache"]]));
+  const careerMilestone = api.addCareerRecord("milestones", { title: "Career milestone", date: "2026-12-26" });
+  const careerReview = api.addCareerRecord("weeklyReviews", { weekOf: "2026-12-21", learned: "Career-wide note" });
+  const semesterMilestone = api.addSemesterRecord("milestones", { title: "Semester milestone", date: "2026-12-27", category: "Coursework" });
+  const semesterReview = api.addSemesterRecord("weeklyReviews", { weekOf: "2026-12-28", learned: "Semester 4 learning" });
+  assert.ok(careerMilestone && careerReview && semesterMilestone && semesterReview);
+  assert.equal(api.listSemesterRecords("milestones").length, 1);
+  assert.equal(api.listSemesterRecords("weeklyReviews").length, 1);
+  assert.equal(api.listCareerRecords("milestones").length, 1);
+  assert.equal(api.listCareerRecords("weeklyReviews").length, 1);
+  assert.throws(() => api.addSemesterRecord("weeklyReviews", { weekOf: "2026-12-28" }), /matching semester record/i);
+  assert.equal(api.updateSemesterRecord("milestones", semesterMilestone, { title: "Updated semester milestone" }), true);
+  assert.equal(api.listSemesterRecords("milestones")[0].title, "Updated semester milestone");
+  assert.throws(() => api.updateSemesterGoals({ dsa: 0 }), /positive whole numbers/i);
+  assert.equal(api.updateSemesterGoals({ dsa: 450 }), true);
+  assert.equal(api.getStatistics().goalProgress.dsa.target, 450);
+  assert.equal(api.deleteSemesterRecord("milestones", semesterMilestone), true);
+  assert.equal(api.listSemesterRecords("milestones").length, 0);
+  assert.equal(api.listCareerRecords("milestones")[0].id, careerMilestone);
+  assert.equal(api.listCareerRecords("weeklyReviews")[0].id, careerReview);
+  assert.equal(JSON.parse(storage.get("semester4Journal.v1")).semesters["semester-4"].weeklyReviews[0].id, semesterReview);
+  assert.equal(storage.get("semester4GitHub.public.v1"), "provider-cache");
+});
+
+test("V5.2 retains keyed workspace data while Semester 4 remains the active workspace", () => {
+  const saved = { version: 4, activeSemesterId: "semester-4", semesters: {
+    "semester-4": { id: "semester-4", name: "Semester 4", startDate: "2026-12-25", goals: { dsa: 300 }, days: { "2026-12-25": entry({ dsa: 2 }) }, events: [], legacyTotals: {}, milestones: [], weeklyReviews: [] },
+    "semester-5": { id: "semester-5", name: "Semester 5", startDate: "2027-06-01", days: { "2027-06-01": entry({ dsa: 99 }) }, events: [], legacyTotals: {}, milestones: [], weeklyReviews: [] }
+  }, career: {} };
+  const { api } = createHarness(new Map([["semester4Journal.v1", JSON.stringify(saved)]]));
+  assert.equal(api.getCurrentSemesterSnapshot().id, "semester-4");
+  assert.equal(api.getCurrentSemesterSnapshot().days["2026-12-25"].output.dsa, 2);
+  assert.equal(api.getStateSnapshot().semesters["semester-5"].days["2027-06-01"].output.dsa, 99);
+  assert.equal(api.getStatistics("2026-12-25").totals.dsa, 2);
+});

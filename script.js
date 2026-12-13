@@ -3,9 +3,10 @@
 
 const STORAGE_KEY = "semester4Journal.v1";
 const LEGACY_STORAGE_KEY = "semester4Data";
-const DATA_VERSION = 3;
+const DATA_VERSION = 4;
+const ACTIVE_SEMESTER_ID = "semester-4";
 const SEMESTER_START = "2026-12-25";
-const GOALS = { dsa: 300, openSource: 10, codeforcesContests: 30, codechefContests: 20 };
+const DEFAULT_GOALS = { dsa: 300, openSource: 10, codeforcesContests: 30, codechefContests: 20 };
 const OUTPUT_FIELDS = ["dsa", "openSource", "codeforces", "codechef", "events"];
 const CHECKIN_FIELDS = ["dsa", "openSource", "codeforces", "codechef", "college", "event"];
 const REFLECTION_FIELDS = ["win", "challenge", "priority"];
@@ -112,14 +113,22 @@ function emptyLegacyTotals() {
 }
 
 function emptyState() {
+  const semester = emptySemesterWorkspace();
   return {
     version: DATA_VERSION,
-    days: {},
-    events: [],
-    // Old aggregate totals have no dates, so preserve them separately and never use them for streaks.
-    legacyTotals: emptyLegacyTotals(),
+    activeSemesterId: ACTIVE_SEMESTER_ID,
+    semesters: { [ACTIVE_SEMESTER_ID]: semester },
     integrations: { github: null, leetcode: null, codeforces: null, codechef: null },
     career: emptyCareerData()
+  };
+}
+
+function emptySemesterWorkspace(overrides = {}) {
+  return {
+    id: String(overrides.id || ACTIVE_SEMESTER_ID), name: String(overrides.name || "Semester 4"),
+    startDate: isValidDateKey(overrides.startDate) ? overrides.startDate : SEMESTER_START,
+    goals: { ...DEFAULT_GOALS, ...(overrides.goals && typeof overrides.goals === "object" ? overrides.goals : {}) },
+    days: {}, events: [], legacyTotals: emptyLegacyTotals(), milestones: [], weeklyReviews: [], ...overrides
   };
 }
 
@@ -151,7 +160,7 @@ function normalizeDailyRecord(dateKey, record = {}) {
 function normalizeState(parsed) {
   const normalized = emptyState();
   normalized.version = DATA_VERSION;
-  normalized.events = Array.isArray(parsed.events) ? parsed.events.filter((event) => event && typeof event === "object").map((event) => ({
+  const normalizeEvents = (events) => Array.isArray(events) ? events.filter((event) => event && typeof event === "object" && !Array.isArray(event)).map((event) => ({
     ...event, id: String(event.id || makeId()), name: String(event.name || ""), category: event.category || event.type || "Other",
     startDate: event.startDate || event.date || "", endDate: event.endDate || "", status: event.status || "Interested",
     organiser: event.organiser || "", locationType: event.locationType || "", location: event.location || "", url: event.url || "", description: event.description || "",
@@ -162,17 +171,34 @@ function normalizeState(parsed) {
   normalized.career = Object.fromEntries(CAREER_COLLECTIONS.map((name) => [name,
     Array.isArray(oldCareer[name]) ? oldCareer[name].filter((item) => item && typeof item === "object" && !Array.isArray(item)).map((item) => ({ ...item, id: String(item.id || makeId()) })) : []
   ]));
-  normalized.legacyTotals = Object.fromEntries(
-    Object.keys(normalized.legacyTotals).map((name) => [name, safeNumber(parsed.legacyTotals?.[name])])
-  );
-
-  if (parsed.days && typeof parsed.days === "object" && !Array.isArray(parsed.days)) {
-    Object.entries(parsed.days).forEach(([dateKey, record]) => {
-      if (isValidDateKey(dateKey) && record && typeof record === "object") {
-        normalized.days[dateKey] = normalizeDailyRecord(dateKey, record);
-      }
+  const normalizeWorkspace = (raw, id) => {
+    const workspace = emptySemesterWorkspace({ ...(raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {}), id });
+    workspace.id = id;
+    workspace.name = String(workspace.name || (id === ACTIVE_SEMESTER_ID ? "Semester 4" : id));
+    workspace.startDate = isValidDateKey(workspace.startDate) ? workspace.startDate : SEMESTER_START;
+    workspace.goals = Object.fromEntries(Object.entries(DEFAULT_GOALS).map(([name, fallback]) => [name, safeNumber(workspace.goals?.[name]) || fallback]));
+    workspace.legacyTotals = Object.fromEntries(Object.keys(emptyLegacyTotals()).map((name) => [name, safeNumber(workspace.legacyTotals?.[name])]));
+    workspace.events = normalizeEvents(workspace.events);
+    workspace.milestones = Array.isArray(workspace.milestones) ? workspace.milestones.filter((item) => item && typeof item === "object" && !Array.isArray(item)).map((item) => ({ ...item, id: String(item.id || makeId()) })) : [];
+    workspace.weeklyReviews = Array.isArray(workspace.weeklyReviews) ? workspace.weeklyReviews.filter((item) => item && typeof item === "object" && !Array.isArray(item)).map((item) => ({ ...item, id: String(item.id || makeId()) })) : [];
+    const days = workspace.days && typeof workspace.days === "object" && !Array.isArray(workspace.days) ? workspace.days : {};
+    workspace.days = Object.fromEntries(Object.entries(days).filter(([dateKey, record]) => isValidDateKey(dateKey) && record && typeof record === "object" && !Array.isArray(record)).map(([dateKey, record]) => [dateKey, normalizeDailyRecord(dateKey, record)]));
+    return workspace;
+  };
+  const storedSemesters = parsed.semesters && typeof parsed.semesters === "object" && !Array.isArray(parsed.semesters) ? parsed.semesters : null;
+  if (storedSemesters) {
+    normalized.semesters = Object.fromEntries(Object.entries(storedSemesters).filter(([id, item]) => /^[a-z0-9-]{1,40}$/i.test(id) && item && typeof item === "object" && !Array.isArray(item)).map(([id, item]) => [id, normalizeWorkspace(item, id)]));
+  } else {
+    const legacySemester = emptySemesterWorkspace({
+      id: ACTIVE_SEMESTER_ID, name: "Semester 4", startDate: SEMESTER_START, goals: DEFAULT_GOALS,
+      days: parsed.days && typeof parsed.days === "object" && !Array.isArray(parsed.days) ? parsed.days : {},
+      events: parsed.events, legacyTotals: parsed.legacyTotals
     });
+    normalized.semesters = { [ACTIVE_SEMESTER_ID]: normalizeWorkspace(legacySemester, ACTIVE_SEMESTER_ID) };
   }
+  if (!Object.keys(normalized.semesters).length) normalized.semesters[ACTIVE_SEMESTER_ID] = emptySemesterWorkspace();
+  normalized.activeSemesterId = typeof parsed.activeSemesterId === "string" && normalized.semesters[parsed.activeSemesterId]
+    ? parsed.activeSemesterId : (normalized.semesters[ACTIVE_SEMESTER_ID] ? ACTIVE_SEMESTER_ID : Object.keys(normalized.semesters)[0]);
   return normalized;
 }
 
@@ -187,9 +213,8 @@ const journalStorage = {
       if (previousVersion) {
         const old = JSON.parse(previousVersion);
         const migrated = emptyState();
-        migrated.legacyTotals = Object.fromEntries(
-          Object.keys(migrated.legacyTotals).map((name) => [name, safeNumber(old[name])])
-        );
+        const workspace = migrated.semesters[ACTIVE_SEMESTER_ID];
+        workspace.legacyTotals = Object.fromEntries(Object.keys(workspace.legacyTotals).map((name) => [name, safeNumber(old[name])]));
         return migrated;
       }
     } catch (error) {
@@ -211,8 +236,21 @@ const journalStorage = {
 
 let state = journalStorage.load();
 
+function getActiveSemesterWorkspace(source = state) {
+  const id = source.activeSemesterId || ACTIVE_SEMESTER_ID;
+  return source.semesters?.[id] || source.semesters?.[ACTIVE_SEMESTER_ID] || emptySemesterWorkspace();
+}
+function withActiveSemesterChanges(changes, source = state) {
+  const id = source.activeSemesterId || ACTIVE_SEMESTER_ID;
+  const current = getActiveSemesterWorkspace(source);
+  return { ...source, version: DATA_VERSION, semesters: { ...(source.semesters || {}), [id]: { ...current, ...changes } } };
+}
+function getCanonicalStateSnapshot() { return JSON.parse(JSON.stringify(state)); }
+function getCurrentSemesterSnapshot() { return JSON.parse(JSON.stringify(getActiveSemesterWorkspace())); }
+
 function getStateSnapshot() {
-  return JSON.parse(JSON.stringify(state));
+  const snapshot = getCanonicalStateSnapshot(), workspace = getActiveSemesterWorkspace(snapshot);
+  return { ...snapshot, days: workspace.days, events: workspace.events, legacyTotals: workspace.legacyTotals };
 }
 
 const CAREER_REQUIRED = {
@@ -333,8 +371,60 @@ function getCareerAnalytics(referenceDate = localDateKey()) {
   };
 }
 
+const SEMESTER_RECORD_COLLECTIONS = ["milestones", "weeklyReviews"];
+function addSemesterRecord(collection, input) {
+  if (!SEMESTER_RECORD_COLLECTIONS.includes(collection)) throw new Error("Unknown semester collection.");
+  const item = normalizeCareerInput(collection, input), workspace = getActiveSemesterWorkspace();
+  if (item.id && SEMESTER_RECORD_COLLECTIONS.some((name) => (workspace[name] || []).some((record) => record.id === item.id))) throw new Error("Semester record ID already exists.");
+  const identity = careerIdentity(collection, item);
+  const existing = workspace[collection] || [];
+  if (identity && existing.some((record) => careerIdentity(collection, record) === identity)) throw new Error("A matching semester record already exists.");
+  const record = { ...item, id: String(item.id || makeId()), createdAt: item.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
+  const nextState = withActiveSemesterChanges({ [collection]: [...existing, record] });
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return record.id;
+}
+function updateSemesterRecord(collection, id, changes) {
+  if (!SEMESTER_RECORD_COLLECTIONS.includes(collection)) throw new Error("Unknown semester collection.");
+  const workspace = getActiveSemesterWorkspace(), records = workspace[collection] || [], index = records.findIndex((record) => record.id === id);
+  if (index < 0) return false;
+  const item = normalizeCareerInput(collection, { ...records[index], ...changes, id });
+  const identity = careerIdentity(collection, item);
+  if (identity && records.some((record, current) => current !== index && careerIdentity(collection, record) === identity)) throw new Error("A matching semester record already exists.");
+  const nextRecords = [...records]; nextRecords[index] = { ...records[index], ...item, id, updatedAt: new Date().toISOString() };
+  const nextState = withActiveSemesterChanges({ [collection]: nextRecords });
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return true;
+}
+function deleteSemesterRecord(collection, id) {
+  if (!SEMESTER_RECORD_COLLECTIONS.includes(collection)) throw new Error("Unknown semester collection.");
+  const workspace = getActiveSemesterWorkspace(), records = workspace[collection] || [], nextRecords = records.filter((record) => record.id !== id);
+  if (nextRecords.length === records.length) return false;
+  const nextState = withActiveSemesterChanges({ [collection]: nextRecords });
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return true;
+}
+function listSemesterRecords(collection) {
+  if (!SEMESTER_RECORD_COLLECTIONS.includes(collection)) return [];
+  return (getActiveSemesterWorkspace()[collection] || []).map((record) => ({ ...record }));
+}
+function updateSemesterGoals(goals) {
+  if (!goals || typeof goals !== "object" || Array.isArray(goals)) throw new Error("Enter valid semester goals.");
+  const current = getActiveSemesterWorkspace().goals;
+  const nextGoals = { ...current };
+  for (const key of Object.keys(DEFAULT_GOALS)) {
+    if (goals[key] === undefined) continue;
+    const value = Number(goals[key]);
+    if (!Number.isInteger(value) || value < 1) throw new Error("Semester goals must be positive whole numbers.");
+    nextGoals[key] = value;
+  }
+  const nextState = withActiveSemesterChanges({ goals: nextGoals });
+  if (!journalStorage.save(nextState)) return false;
+  state = nextState; return true;
+}
+
 function exportApplicationData() {
-  const snapshot = getStateSnapshot();
+  const snapshot = getCanonicalStateSnapshot();
   const stripCredentials = (value) => {
     if (Array.isArray(value)) return value.map(stripCredentials);
     if (!value || typeof value !== "object") return value;
@@ -353,16 +443,35 @@ function importApplicationData(serialized, { confirmed = false } = {}) {
   try { backup = typeof serialized === "string" ? JSON.parse(serialized) : serialized; } catch { throw new Error("Backup is not valid JSON."); }
   if (!backup || backup.format !== "semester4-command-center" || !Number.isInteger(backup.schemaVersion) || backup.schemaVersion > DATA_VERSION || !backup.data || typeof backup.data !== "object") throw new Error("Backup format or schema version is not supported.");
   const candidate = normalizeState(backup.data);
-  if (!backup.data.days || typeof backup.data.days !== "object" || Array.isArray(backup.data.days) || !Array.isArray(backup.data.events)) throw new Error("Backup is missing required journal collections.");
-  for (const [dateKey, record] of Object.entries(backup.data.days)) {
-    if (!isValidDateKey(dateKey) || !record || typeof record !== "object" || Array.isArray(record)) throw new Error("Backup contains an invalid daily record.");
-  }
-  const eventIds = new Set();
-  for (const event of backup.data.events) {
-    if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error("Backup contains an invalid event record.");
-    validateEvent({ ...event, category: event.category || event.type || "Other", status: event.status || "Interested", startDate: event.startDate || event.date || "" });
-    if (event.id && eventIds.has(String(event.id))) throw new Error("Backup contains duplicate event IDs.");
-    if (event.id) eventIds.add(String(event.id));
+  const hasLegacyWorkspace = backup.data.days && typeof backup.data.days === "object" && !Array.isArray(backup.data.days) && Array.isArray(backup.data.events);
+  if (!hasLegacyWorkspace && (!backup.data.semesters || typeof backup.data.semesters !== "object" || Array.isArray(backup.data.semesters) || !candidate.semesters[candidate.activeSemesterId])) throw new Error("Backup is missing required semester collections.");
+  for (const [semesterId, workspace] of Object.entries(candidate.semesters)) {
+    const raw = backup.data.semesters?.[semesterId] || (semesterId === ACTIVE_SEMESTER_ID ? backup.data : null);
+    if (raw?.days !== undefined && (!raw.days || typeof raw.days !== "object" || Array.isArray(raw.days))) throw new Error(`Backup ${semesterId} daily records are invalid.`);
+    if (raw?.events !== undefined && !Array.isArray(raw.events)) throw new Error(`Backup ${semesterId} event records are invalid.`);
+    const workspaceRawDays = raw?.days ?? workspace.days;
+    for (const [dateKey, record] of Object.entries(workspaceRawDays)) if (!isValidDateKey(dateKey) || !record || typeof record !== "object" || Array.isArray(record)) throw new Error(`Backup ${semesterId} contains an invalid daily record.`);
+    const eventIds = new Set();
+    const workspaceRawEvents = raw?.events ?? workspace.events;
+    for (const event of workspaceRawEvents) {
+      if (!event || typeof event !== "object" || Array.isArray(event)) throw new Error(`Backup ${semesterId} contains an invalid event record.`);
+      validateEvent({ ...event, category: event.category || event.type || "Other", status: event.status || "Interested", startDate: event.startDate || event.date || "" });
+      if (event.id && eventIds.has(String(event.id))) throw new Error(`Backup ${semesterId} contains duplicate event IDs.`);
+      if (event.id) eventIds.add(String(event.id));
+    }
+    for (const collection of SEMESTER_RECORD_COLLECTIONS) {
+      const records = raw?.[collection] ?? workspace[collection];
+      if (!Array.isArray(records)) throw new Error(`Backup ${semesterId} ${collection} collection is invalid.`);
+      const ids = new Set(), identities = new Set();
+      for (const record of records) {
+        if (!record || typeof record !== "object" || Array.isArray(record) || typeof record.id !== "string" || !record.id) throw new Error(`Backup ${semesterId} ${collection} contains an invalid record ID.`);
+        if (ids.has(record.id)) throw new Error(`Backup ${semesterId} ${collection} contains a duplicate ID.`);
+        ids.add(record.id); normalizeCareerInput(collection, record);
+        const identity = careerIdentity(collection, record);
+        if (identity && identities.has(identity)) throw new Error(`Backup ${semesterId} ${collection} contains duplicate records.`);
+        if (identity) identities.add(identity);
+      }
+    }
   }
   const globalCareerIds = new Set();
   for (const collection of CAREER_COLLECTIONS) {
@@ -492,6 +601,45 @@ function renderCareer() {
   const skillStats = document.getElementById("skills-summary"); if (skillStats) skillStats.textContent = Object.entries(groups.skillsByStatus).map(([status, count]) => `${status}: ${count}`).join(" · ") || "No skills recorded";
   const appStats = document.getElementById("applications-summary"); if (appStats) appStats.textContent = ["Interested", "Preparing", "Applied", "Assessment", "Interview", "Offer", "Rejected", "Withdrawn"].map((status) => `${status}: ${groups.applicationsByStatus[status] || 0}`).join(" · ");
   renderPlatformEvidence();
+  renderSemesterRecords();
+}
+function renderSemesterRecords() {
+  const workspace = getActiveSemesterWorkspace();
+  const configs = { milestones: ["semester-milestones-list", "date"], weeklyReviews: ["semester-weekly-reviews-list", "weekOf"] };
+  for (const [collection, [hostId, dateField]] of Object.entries(configs)) {
+    const host = document.getElementById(hostId); if (!host) continue;
+    host.replaceChildren(); const records = (workspace[collection] || []).slice().sort((a, b) => String(b[dateField] || "").localeCompare(String(a[dateField] || "")));
+    if (!records.length) { appendText(host, "p", "career-empty", collection === "milestones" ? "No Semester 4 milestones recorded yet." : "No Semester 4 weekly reviews recorded yet."); continue; }
+    records.forEach((record) => {
+      const article = document.createElement("article"); article.className = "career-card";
+      appendText(article, "p", "eyebrow", `${workspace.name.toUpperCase()} · ${record[dateField] || "Date unavailable"}`);
+      appendText(article, "h4", "", collection === "milestones" ? record.title : "Weekly review");
+      const values = collection === "milestones" ? [record.category, record.notes, record.url] : [record.learned && `Learned: ${record.learned}`, record.built && `Built: ${record.built}`, record.contributed && `Contributed: ${record.contributed}`, record.applicationsCompleted && `Applications: ${record.applicationsCompleted}`, record.achievement && `Achievement: ${record.achievement}`, record.improvement && `Improve: ${record.improvement}`, record.nextPriority && `Next: ${record.nextPriority}`];
+      values.filter(Boolean).forEach((value) => appendText(article, "p", "career-compact-row", value));
+      const edit = appendText(article, "button", "career-cancel", "EDIT"); edit.type = "button"; edit.dataset.semesterEdit = collection; edit.dataset.id = record.id;
+      const remove = appendText(article, "button", "career-cancel", "DELETE"); remove.type = "button"; remove.dataset.semesterDelete = collection; remove.dataset.id = record.id;
+      host.append(article);
+    });
+  }
+}
+function handleSemesterRecordForm(event) {
+  event.preventDefault(); const form = event.currentTarget, collection = form.dataset.semesterCollection;
+  const values = Object.fromEntries(new FormData(form).entries()), status = form.querySelector(".career-form-status");
+  try {
+    const saved = form.dataset.editId ? updateSemesterRecord(collection, form.dataset.editId, values) : addSemesterRecord(collection, values);
+    if (!saved) throw new Error("Could not save the semester record in local storage.");
+    form.reset(); delete form.dataset.editId; form.querySelector("button[type='submit']").textContent = collection === "milestones" ? "SAVE SEMESTER MILESTONE" : "SAVE SEMESTER REVIEW";
+    form.querySelector(".semester-cancel").hidden = true; if (status) status.textContent = "Semester record saved."; renderSemesterRecords();
+  } catch (error) { if (status) status.textContent = error.message; }
+}
+function handleSemesterRecordAction(event) {
+  const remove = event.target.closest("[data-semester-delete]");
+  if (remove) { const collection = remove.dataset.semesterDelete; if (globalThis.confirm?.("Delete this semester record?")) { deleteSemesterRecord(collection, remove.dataset.id); renderSemesterRecords(); } return; }
+  const edit = event.target.closest("[data-semester-edit]"); if (!edit) return;
+  const collection = edit.dataset.semesterEdit, record = listSemesterRecords(collection).find((item) => item.id === edit.dataset.id), form = document.querySelector(`[data-semester-collection="${collection}"]`);
+  if (!record || !form) return;
+  Object.entries(record).forEach(([name, value]) => { const field = form.elements.namedItem(name); if (field && !["id", "createdAt", "updatedAt"].includes(name)) field.value = value ?? ""; });
+  form.dataset.editId = record.id; form.querySelector("button[type='submit']").textContent = "UPDATE SEMESTER RECORD"; form.querySelector(".semester-cancel").hidden = false; form.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 function renderPlatformEvidence() {
   const select = document.getElementById("platform-evidence-skill"), list = document.getElementById("platform-evidence-list");
@@ -584,7 +732,7 @@ async function importBackupFile(event) {
 
 // ----- Daily record management -----
 function getDailyRecord(dateKey = localDateKey()) {
-  return state.days[dateKey] || null;
+  return getActiveSemesterWorkspace().days[dateKey] || null;
 }
 
 function normalizeCheckins(checkins = {}) {
@@ -597,7 +745,8 @@ function normalizeCheckins(checkins = {}) {
 
 function saveDailyRecord(dateKey, values) {
   if (!isValidDateKey(dateKey)) throw new Error(`Invalid daily record date: ${dateKey}`);
-  const previous = state.days[dateKey];
+  const workspace = getActiveSemesterWorkspace();
+  const previous = workspace.days[dateKey];
   const timestamp = new Date().toISOString();
   const record = {
     date: dateKey,
@@ -610,11 +759,7 @@ function saveDailyRecord(dateKey, values) {
     updatedAt: timestamp
   };
 
-  const nextState = {
-    ...state,
-    version: DATA_VERSION,
-    days: { ...state.days, [dateKey]: record }
-  };
+  const nextState = withActiveSemesterChanges({ days: { ...workspace.days, [dateKey]: record } });
   if (!journalStorage.save(nextState)) return false;
   state = nextState;
   return true;
@@ -650,10 +795,11 @@ function getCurrentStreak(referenceDateKey = localDateKey()) {
   if (!isValidDateKey(referenceDateKey)) return 0;
 
   // If today is still inactive, retain yesterday's unbroken streak for the rest of today.
-  const firstDate = hasActivity(state.days[referenceDateKey]) ? referenceDateKey : shiftDateKey(referenceDateKey, -1);
+  const days = getActiveSemesterWorkspace().days;
+  const firstDate = hasActivity(days[referenceDateKey]) ? referenceDateKey : shiftDateKey(referenceDateKey, -1);
   let streak = 0;
   let cursor = firstDate;
-  while (cursor && hasActivity(state.days[cursor])) {
+  while (cursor && hasActivity(days[cursor])) {
     streak += 1;
     cursor = shiftDateKey(cursor, -1);
   }
@@ -661,7 +807,7 @@ function getCurrentStreak(referenceDateKey = localDateKey()) {
 }
 
 function getManualDailyRecords() {
-  return Object.entries(state.days)
+  return Object.entries(getActiveSemesterWorkspace().days)
     .filter(([dateKey]) => isValidDateKey(dateKey))
     .map(([dateKey, record]) => ({ dateKey, record: normalizeDailyRecord(dateKey, record) }));
 }
@@ -677,7 +823,7 @@ function getWeekStart(dateKey) {
 }
 
 function countDatedEvents(startDate, endDate) {
-  return state.events.filter((event) =>
+  return getActiveSemesterWorkspace().events.filter((event) =>
     isValidDateKey(event.date) && event.date >= startDate && event.date <= endDate
   ).length;
 }
@@ -695,29 +841,33 @@ function validateEvent(input) {
 }
 function addEvent(input) {
   const item = { ...validateEvent(input), id: input.id || makeId(), createdAt: input.createdAt || new Date().toISOString(), updatedAt: new Date().toISOString() };
-  const nextState = { ...state, events: [...state.events, item] };
+  const workspace = getActiveSemesterWorkspace();
+  const nextState = withActiveSemesterChanges({ events: [...workspace.events, item] });
   if (!journalStorage.save(nextState)) return false;
   state = nextState; return item.id;
 }
 function updateEvent(id, changes) {
-  const index = state.events.findIndex((event) => event.id === id);
+  const workspace = getActiveSemesterWorkspace();
+  const index = workspace.events.findIndex((event) => event.id === id);
   if (index < 0) return false;
-  const item = { ...state.events[index], ...validateEvent({ ...state.events[index], ...changes }), id, updatedAt: new Date().toISOString() };
-  const events = [...state.events]; events[index] = item;
-  const nextState = { ...state, events }; if (!journalStorage.save(nextState)) return false; state = nextState; return true;
+  const item = { ...workspace.events[index], ...validateEvent({ ...workspace.events[index], ...changes }), id, updatedAt: new Date().toISOString() };
+  const events = [...workspace.events]; events[index] = item;
+  const nextState = withActiveSemesterChanges({ events }); if (!journalStorage.save(nextState)) return false; state = nextState; return true;
 }
 function deleteEvent(id) {
-  const nextState = { ...state, events: state.events.filter((event) => event.id !== id) };
-  if (nextState.events.length === state.events.length || !journalStorage.save(nextState)) return false;
+  const workspace = getActiveSemesterWorkspace();
+  const events = workspace.events.filter((event) => event.id !== id);
+  const nextState = withActiveSemesterChanges({ events });
+  if (events.length === workspace.events.length || !journalStorage.save(nextState)) return false;
   state = nextState; return true;
 }
 function getEventHistory({ category = "", status = "", sort = "asc", referenceDate = localDateKey() } = {}) {
-  return state.events.filter((event) => (!category || event.category === category) && (!status || event.status === status))
+  return getActiveSemesterWorkspace().events.filter((event) => (!category || event.category === category) && (!status || event.status === status))
     .slice().sort((a, b) => (a.startDate || "").localeCompare(b.startDate || "") * (sort === "desc" ? -1 : 1))
     .map((event) => ({ ...event, period: (event.endDate || event.startDate) < referenceDate ? "past" : "upcoming" }));
 }
 function getEventStatistics(referenceDate = localDateKey()) {
-  const events = state.events, attended = events.filter((event) => event.status === "Participated");
+  const events = getActiveSemesterWorkspace().events, attended = events.filter((event) => event.status === "Participated");
   return { total: events.length, attended: attended.length, upcoming: events.filter((event) => (event.endDate || event.startDate) >= referenceDate && event.status !== "Not Attended").length,
     hackathons: attended.filter((event) => event.category === "Hackathon").length, projects: events.filter((event) => String(event.projectName || event.project || "").trim()).length,
     wins: events.filter((event) => ["Winner", "Runner-up"].includes(event.outcome) || String(event.achievements || "").trim()).length };
@@ -725,7 +875,9 @@ function getEventStatistics(referenceDate = localDateKey()) {
 
 // Receives manual daily records as input; verified external data can be added as another source later.
 function calculateStatistics(manualRecords, referenceDateKey = localDateKey()) {
-  const totals = { ...state.legacyTotals };
+  const workspace = getActiveSemesterWorkspace();
+  const goals = workspace.goals;
+  const totals = { ...workspace.legacyTotals };
   const weekly = createPeriodTotals();
   const monthly = createPeriodTotals();
   const weekStart = getWeekStart(referenceDateKey);
@@ -734,7 +886,7 @@ function calculateStatistics(manualRecords, referenceDateKey = localDateKey()) {
   let activeDays = 0;
   const recentDays = [];
   const eventsByDate = new Map();
-  state.events.forEach((event) => {
+  workspace.events.forEach((event) => {
     if (isValidDateKey(event.date)) eventsByDate.set(event.date, (eventsByDate.get(event.date) || 0) + 1);
   });
 
@@ -770,8 +922,8 @@ function calculateStatistics(manualRecords, referenceDateKey = localDateKey()) {
   });
 
   // A dated event note and a daily event count can describe the same event. Count once.
-  const datedEvents = state.events.filter((event) => isValidDateKey(event.date) && event.date <= referenceDateKey).length;
-  totals.events = Math.max(totals.events, state.legacyTotals.events + datedEvents);
+  const datedEvents = workspace.events.filter((event) => isValidDateKey(event.date) && event.date <= referenceDateKey).length;
+  totals.events = Math.max(totals.events, workspace.legacyTotals.events + datedEvents);
   weekly.events = Math.max(weekly.events, countDatedEvents(weekStart, referenceDateKey));
   monthly.events = Math.max(monthly.events, countDatedEvents(monthStart, referenceDateKey));
 
@@ -786,10 +938,10 @@ function calculateStatistics(manualRecords, referenceDateKey = localDateKey()) {
     recentDays,
     dateRanges: { weekStart, endDate: referenceDateKey, monthStart },
     goalProgress: {
-      dsa: { current: totals.dsa, target: GOALS.dsa, percentage: Math.min((totals.dsa / GOALS.dsa) * 100, 100) },
-      openSource: { current: totals.openSource, target: GOALS.openSource, percentage: Math.min((totals.openSource / GOALS.openSource) * 100, 100) },
-      codeforcesContests: { current: null, target: GOALS.codeforcesContests, percentage: null },
-      codechefContests: { current: null, target: GOALS.codechefContests, percentage: null }
+      dsa: { current: totals.dsa, target: goals.dsa, percentage: Math.min((totals.dsa / goals.dsa) * 100, 100) },
+      openSource: { current: totals.openSource, target: goals.openSource, percentage: Math.min((totals.openSource / goals.openSource) * 100, 100) },
+      codeforcesContests: { current: null, target: goals.codeforcesContests, percentage: null },
+      codechefContests: { current: null, target: goals.codechefContests, percentage: null }
     }
   };
 }
@@ -800,7 +952,7 @@ function getStatistics(referenceDateKey = localDateKey()) {
 
 function getSemesterDay(date = new Date()) {
   const todayKey = localDateKey(date);
-  const daysApart = calendarOrdinal(todayKey) - calendarOrdinal("2026-12-25");
+  const daysApart = calendarOrdinal(todayKey) - calendarOrdinal(getActiveSemesterWorkspace().startDate);
   return Math.max(daysApart + 1, 1);
 }
 
@@ -1159,9 +1311,12 @@ function renderQuote() {
 
 function renderDates() {
   const now = new Date();
+  const workspace = getActiveSemesterWorkspace();
   setText("hero-date", now.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" }).toUpperCase());
   setText("today-label", `TODAY / ${formatDate(localDateKey(), { weekday: "long", month: "long", day: "numeric" })}`);
   setText("day-counter", String(getSemesterDay()).padStart(2, "0"));
+  setText("semester-workspace-name", `${workspace.name.toUpperCase()} DAY`);
+  setText("semester-start-label", `SINCE ${formatDate(workspace.startDate).toUpperCase()}`);
 }
 
 function renderMetrics() {
@@ -1172,8 +1327,11 @@ function renderMetrics() {
   setText("cf-total", statistics.totals.codeforces);
   setText("cc-total", statistics.totals.codechef);
   setText("event-total", statistics.totals.events);
-  setMeter("dsa-meter", statistics.totals.dsa, GOALS.dsa);
-  setMeter("oss-meter", statistics.totals.openSource, GOALS.openSource);
+  const goals = getActiveSemesterWorkspace().goals;
+  setText("dsa-goal-label", `DSA / ${goals.dsa}`);
+  setText("oss-goal-label", `OPEN SOURCE / ${goals.openSource}`);
+  setMeter("dsa-meter", statistics.totals.dsa, goals.dsa);
+  setMeter("oss-meter", statistics.totals.openSource, goals.openSource);
   renderAnalytics(statistics);
 }
 
@@ -1725,6 +1883,7 @@ globalThis.Semester4Journal = {
   addCareerRecord, updateCareerRecord, deleteCareerRecord, listCareerRecords, getCareerAnalytics,
   skillStarterCatalog: SKILL_STARTER_CATALOG,
   exportApplicationData, importApplicationData, storageKey: STORAGE_KEY, dataVersion: DATA_VERSION
+  ,activeSemesterId: ACTIVE_SEMESTER_ID, getCurrentSemesterSnapshot, addSemesterRecord, updateSemesterRecord, deleteSemesterRecord, listSemesterRecords, updateSemesterGoals
 };
 
 // ----- Start the page -----
@@ -1763,9 +1922,12 @@ function initializeApp() {
   }
   if (document.getElementById("career-metrics")) {
     renderCareer();
-    document.querySelectorAll(".career-form").forEach((form) => form.addEventListener("submit", handleCareerForm));
-    document.querySelectorAll(".career-cancel").forEach((button) => button.addEventListener("click", () => { const form = button.closest("form"); form.reset(); delete form.dataset.editId; button.hidden = true; const submit = form.querySelector("button[type='submit']"); if (submit) submit.textContent = `SAVE ${form.dataset.collection.replace(/([A-Z])/g, " $1").toUpperCase()}`; }));
+    document.querySelectorAll(".career-form:not([data-semester-collection])").forEach((form) => form.addEventListener("submit", handleCareerForm));
+    document.querySelectorAll(".career-cancel:not(.semester-cancel)").forEach((button) => button.addEventListener("click", () => { const form = button.closest("form"); form.reset(); delete form.dataset.editId; button.hidden = true; const submit = form.querySelector("button[type='submit']"); if (submit) submit.textContent = `SAVE ${form.dataset.collection.replace(/([A-Z])/g, " $1").toUpperCase()}`; }));
+    document.querySelectorAll(".semester-cancel").forEach((button) => button.addEventListener("click", () => { const form = button.closest("form"); form.reset(); delete form.dataset.editId; button.hidden = true; const collection = form.dataset.semesterCollection; form.querySelector("button[type='submit']").textContent = collection === "milestones" ? "SAVE SEMESTER MILESTONE" : "SAVE SEMESTER REVIEW"; }));
     document.addEventListener("click", handleCareerListAction);
+    document.addEventListener("click", handleSemesterRecordAction);
+    document.querySelectorAll("[data-semester-collection]").forEach((form) => form.addEventListener("submit", handleSemesterRecordForm));
     document.getElementById("platform-evidence-skill")?.addEventListener("change", () => { const status = document.getElementById("platform-evidence-status"); if (status) status.textContent = ""; });
     ["skills-category-filter", "projects-category-filter", "projects-status-filter"].forEach((id) => document.getElementById(id)?.addEventListener("change", renderCareer));
     ["applications-status-filter", "applications-sort"].forEach((id) => document.getElementById(id)?.addEventListener("change", renderCareer));

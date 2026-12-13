@@ -30,7 +30,9 @@ The solved count deduplicates accepted problems only within the latest 1,000 sub
 
 ## V5 career command center
 
-Career skills, internship applications, open-source organisations and contributions, programme applications, projects, milestones, and weekly reviews are stored in the existing `semester4Journal.v1` record under schema version 3. The normalizer adds empty career collections when reading an older journal and preserves its existing daily records, events, totals, and integrations. Platform caches remain in their separate keys.
+Career skills, internship applications, open-source organisations and contributions, programme applications, projects, milestones, and career-wide reviews remain in the existing `semester4Journal.v1` record. Schema version 4 adds a `semesters` map with the active `semester-4` workspace, containing that semester's goals, daily check-ins, event tracker records, legacy totals, milestones, and weekly reviews. Career-wide records and platform caches remain independent.
+
+When an older journal is read, its root-level daily records, events, and legacy totals are normalized into the Semester 4 workspace in memory. Reading alone does not write or delete data. The new nested shape is saved on the next normal journal change or confirmed backup import; provider cache keys are unchanged. Existing V5.1 snapshot accessors continue to expose the active workspace's daily records and events for compatibility. No semester picker or future semester manager is included.
 
 Career metrics are derived from saved records and do not combine unrelated measures into a readiness percentage. JSON backup export includes journal/career records and the manually maintained CodeChef profile, strips credential-like fields, and excludes refetchable provider caches. Import validates the full backup and requires confirmation before replacing application data. Static assets use relative paths, so the site remains compatible with GitHub Pages. GitHub Pages has not been enabled or deployed as part of V5.
 
