@@ -19,6 +19,10 @@ const CODEFORCES_CACHE_KEY = "semester4Codeforces.public.v1";
 const CODEFORCES_USERNAME = "ananyaf07";
 const CODEFORCES_API_BASE = "https://codeforces.com/api";
 const CODEFORCES_SUBMISSION_WINDOW = 1000;
+const CODECHEF_USERNAME = "amaze_card_53";
+const CODECHEF_PROFILE_URL = `https://www.codechef.com/users/${CODECHEF_USERNAME}`;
+const CODECHEF_MANUAL_KEY = "semester4CodeChef.manual.v1";
+const CODECHEF_PUBLIC_CACHE_KEY = "semester4CodeChef.public.v1";
 let codeforcesJsonpSequence = 0;
 
 // Original field notes: deterministic by local calendar date, with no network request.
@@ -514,6 +518,63 @@ function createCachedProvider({ providerName = "Provider", cacheKey, storage = g
   }
   return { sync, readCache };
 }
+
+// CodeChef has no official general public statistics API. Manual profile data
+// lives in its own key; this optional boundary is ready for a future reliable
+// public loader and uses the same cache/error contract as the other providers.
+function normalizeCodeChefStats(value = {}, username = CODECHEF_USERNAME) {
+  const contests = Array.isArray(value.contests) ? value.contests.map((contest) => ({
+    name: typeof contest?.name === "string" ? contest.name.trim() : "",
+    date: typeof contest?.date === "string" ? contest.date : "",
+    rank: nullableNumber(contest?.rank),
+    ratingBefore: nullableNumber(contest?.ratingBefore),
+    ratingAfter: nullableNumber(contest?.ratingAfter),
+    ratingChange: nullableNumber(contest?.ratingBefore) !== null && nullableNumber(contest?.ratingAfter) !== null
+      ? nullableNumber(contest.ratingAfter) - nullableNumber(contest.ratingBefore) : null
+  })).filter((contest) => contest.name) : [];
+  return {
+    username,
+    profileUrl: CODECHEF_PROFILE_URL,
+    currentRating: nullableNumber(value.currentRating),
+    highestRating: nullableNumber(value.highestRating),
+    division: typeof value.division === "string" && value.division.trim() ? value.division.trim() : null,
+    globalRank: nullableNumber(value.globalRank),
+    countryRank: nullableNumber(value.countryRank),
+    ratedContests: nullableNumber(value.ratedContests),
+    contests
+  };
+}
+function createCodeChefProvider({ username = CODECHEF_USERNAME, storage = globalThis.localStorage, loadPublicData = null, now = () => new Date().toISOString() } = {}) {
+  if (typeof loadPublicData !== "function") return {
+    async sync() { return { data: null, fetchedAt: null, cached: false, rateLimited: false, error: "Live CodeChef statistics are unavailable; enter profile data manually." }; },
+    readCache() { return null; }
+  };
+  const cache = createCachedProvider({ providerName: "CodeChef", cacheKey: CODECHEF_PUBLIC_CACHE_KEY, storage, now, load: async () => normalizeCodeChefStats(await loadPublicData(username), username) });
+  return cache;
+}
+function createCodeChefManualStore({ storage = globalThis.localStorage, now = () => new Date().toISOString() } = {}) {
+  function read() {
+    try {
+      const value = JSON.parse(storage?.getItem(CODECHEF_MANUAL_KEY) || "null");
+      return value && value.data ? { data: normalizeCodeChefStats(value.data), updatedAt: value.updatedAt || null } : null;
+    } catch { return null; }
+  }
+  function save(value) {
+    const previous = read();
+    const data = normalizeCodeChefStats({ ...(previous?.data || {}), ...value, contests: value.contests ?? previous?.data?.contests ?? [] });
+    const snapshot = { data, updatedAt: now(), source: "manual" };
+    try { storage?.setItem(CODECHEF_MANUAL_KEY, JSON.stringify(snapshot)); return snapshot; }
+    catch { return null; }
+  }
+  function addContest(value) {
+    const previous = read();
+    const contests = [...(previous?.data.contests || []), value];
+    return save({ ...(previous?.data || {}), contests });
+  }
+  return { read, save, addContest, key: CODECHEF_MANUAL_KEY };
+}
+const codechefManualStore = createCodeChefManualStore();
+const codechefProvider = createCodeChefProvider();
 
 const LEETCODE_DASHBOARD_QUERY = `query leetcodeDashboard($username: String!) {
   matchedUser(username: $username) {
@@ -1105,6 +1166,57 @@ async function refreshCodeforces(force = false) {
   if (button) button.disabled = false;
 }
 
+function renderCodeChef(snapshot = codechefManualStore.read()) {
+  const data = snapshot?.data || normalizeCodeChefStats();
+  const display = (value) => value === null || value === undefined ? "—" : Number(value).toLocaleString();
+  const link = document.getElementById("codechef-profile-link");
+  if (link) { link.href = CODECHEF_PROFILE_URL; link.textContent = `@${CODECHEF_USERNAME} ↗`; }
+  setText("codechef-rating", data.currentRating === null ? "Unrated" : display(data.currentRating));
+  setText("codechef-highest-rating", display(data.highestRating));
+  setText("codechef-division", data.division || "—");
+  setText("codechef-global-rank", display(data.globalRank));
+  setText("codechef-country-rank", display(data.countryRank));
+  setText("codechef-contest-count", display(data.ratedContests));
+  setText("codechef-updated", snapshot?.updatedAt ? `MANUAL UPDATE · ${new Date(snapshot.updatedAt).toLocaleString()}` : "No manual stats saved");
+  const list = document.getElementById("codechef-contests");
+  if (list) {
+    list.replaceChildren();
+    if (!data.contests.length) appendText(list, "p", "github-empty", "Contest history unavailable; add entries manually.");
+    [...data.contests].reverse().forEach((contest) => {
+      const row = document.createElement("article"); row.className = "codeforces-row";
+      appendText(row, "h4", "", contest.name);
+      const change = contest.ratingChange === null ? "Change unavailable" : `Change ${contest.ratingChange > 0 ? "+" : ""}${contest.ratingChange}`;
+      appendText(row, "span", "github-meta", `${contest.date || "Date unavailable"} · Rank ${display(contest.rank)} · ${display(contest.ratingBefore)} → ${display(contest.ratingAfter)} · ${change}`);
+      list.append(row);
+    });
+  }
+  const form = document.getElementById("codechef-stats-form");
+  if (form) for (const name of ["currentRating", "highestRating", "division", "globalRank", "countryRank", "ratedContests"]) {
+    const field = form.elements.namedItem(name);
+    if (field && document.activeElement !== field) field.value = data[name] ?? "";
+  }
+  const status = document.getElementById("codechef-sync-status");
+  if (status) status.textContent = snapshot?.updatedAt ? "Showing manually maintained local statistics. No live sync is available." : "No manual statistics saved. Live CodeChef statistics are unavailable.";
+}
+function saveCodeChefStats(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const number = (name) => form.elements.namedItem(name).value === "" ? null : Number(form.elements.namedItem(name).value);
+  const saved = codechefManualStore.save({ currentRating: number("currentRating"), highestRating: number("highestRating"),
+    division: form.elements.namedItem("division").value.trim() || null,
+    globalRank: number("globalRank"), countryRank: number("countryRank"), ratedContests: number("ratedContests") });
+  if (!saved) { setText("codechef-save-status", "Could not save manual statistics in this browser."); return; }
+  renderCodeChef(saved); setText("codechef-save-status", "Manual CodeChef statistics saved locally.");
+}
+function saveCodeChefContest(event) {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const number = (name) => form.elements.namedItem(name).value === "" ? null : Number(form.elements.namedItem(name).value);
+  const saved = codechefManualStore.addContest({ name: form.elements.namedItem("name").value, date: form.elements.namedItem("date").value, rank: number("rank"), ratingBefore: number("ratingBefore"), ratingAfter: number("ratingAfter") });
+  if (!saved) { setText("codechef-save-status", "Could not save contest history in this browser."); return; }
+  form.reset(); renderCodeChef(saved); setText("codechef-save-status", "Contest added to manual CodeChef history.");
+}
+
 // ----- Form actions -----
 function readDailyForm(form) {
   const checkins = Object.fromEntries(CHECKIN_FIELDS.map((name) => [
@@ -1172,7 +1284,9 @@ globalThis.Semester4Journal = {
   createPublicProvider, describeGitHubEvent, githubCacheKey: GITHUB_CACHE_KEY
   ,createCachedProvider, createLeetCodeProvider, normalizeLeetCodeResponse,
   leetcodeCacheKey: LEETCODE_CACHE_KEY,
-  createCodeforcesProvider, normalizeCodeforcesData, requestCodeforcesJsonp, codeforcesCacheKey: CODEFORCES_CACHE_KEY
+  createCodeforcesProvider, normalizeCodeforcesData, requestCodeforcesJsonp, codeforcesCacheKey: CODEFORCES_CACHE_KEY,
+  createCodeChefProvider, normalizeCodeChefStats, createCodeChefManualStore,
+  codechefManualKey: CODECHEF_MANUAL_KEY, codechefPublicCacheKey: CODECHEF_PUBLIC_CACHE_KEY
 };
 
 // ----- Start the page -----
@@ -1201,6 +1315,12 @@ function initializeApp() {
     if (cached) renderCodeforces(cached);
     refreshCodeforces(false);
     document.getElementById("codeforces-refresh")?.addEventListener("click", () => refreshCodeforces(true));
+  }
+  if (document.getElementById("codechef-profile-link")) {
+    renderCodeChef();
+    document.getElementById("codechef-refresh")?.addEventListener("click", () => renderCodeChef(codechefManualStore.read()));
+    document.getElementById("codechef-stats-form")?.addEventListener("submit", saveCodeChefStats);
+    document.getElementById("codechef-contest-form")?.addEventListener("submit", saveCodeChefContest);
   }
   document.getElementById("daily-form")?.addEventListener("submit", handleDailySave);
   document.getElementById("event-form")?.addEventListener("submit", handleEventSave);

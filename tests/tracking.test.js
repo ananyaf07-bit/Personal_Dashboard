@@ -683,3 +683,83 @@ test("Codeforces browser transport uses the official JSONP callback and cleans i
   assert.equal(context[callback], undefined);
   assert.equal(appendedScript.removed, true);
 });
+
+function codechefHarness(loadPublicData = null, seed = new Map()) {
+  const { api, storage } = createHarness(seed);
+  const storageAdapter = { getItem(key) { return storage.has(key) ? storage.get(key) : null; }, setItem(key, value) { storage.set(key, String(value)); } };
+  const provider = api.createCodeChefProvider({ username: "amaze_card_53", storage: storageAdapter, loadPublicData, now: () => "2026-12-13T00:00:00.000Z" });
+  const manual = api.createCodeChefManualStore({ storage: storageAdapter, now: () => "2026-12-13T00:00:00.000Z" });
+  return { api, storage, provider, manual };
+}
+
+test("CodeChef profile is identified and an unrated account does not display rating zero", () => {
+  const { api } = createHarness();
+  const data = api.normalizeCodeChefStats({ username: "different" });
+  assert.equal(data.username, "amaze_card_53");
+  assert.equal(data.profileUrl, "https://www.codechef.com/users/amaze_card_53");
+  assert.equal(data.currentRating, null);
+  assert.equal(data.highestRating, null);
+  assert.deepEqual(Array.from(data.contests), []);
+});
+
+test("CodeChef preserves manually entered rated profile statistics and contest history", () => {
+  const { manual } = codechefHarness();
+  const saved = manual.save({ currentRating: 1540, highestRating: 1600, division: "3-star · Division 3", globalRank: 14000, countryRank: 12000, ratedContests: 8 });
+  const withContest = manual.addContest({ name: "Starters 200", date: "2026-12-01", rank: 120, ratingBefore: 1520, ratingAfter: 1540 });
+  assert.equal(saved.source, "manual");
+  assert.equal(withContest.data.currentRating, 1540);
+  assert.equal(withContest.data.contests[0].ratingChange, 20);
+  assert.equal(manual.read().data.ratedContests, 8);
+});
+
+test("CodeChef missing manual statistics remain unavailable", () => {
+  const { manual } = codechefHarness();
+  const data = manual.save({ division: "", contests: [{ name: "Unknown", rank: "", ratingBefore: null }] }).data;
+  assert.equal(data.currentRating, null);
+  assert.equal(data.globalRank, null);
+  assert.equal(data.division, null);
+  assert.equal(data.contests[0].rank, null);
+  assert.equal(data.contests[0].ratingChange, null);
+});
+
+test("CodeChef future public provider caches successful snapshots and preserves them on network failure", async () => {
+  const first = codechefHarness(async () => ({ currentRating: 1500, highestRating: 1510, ratedContests: 2 }));
+  const successful = await first.provider.sync();
+  const before = first.storage.get(first.api.codechefPublicCacheKey);
+  assert.equal(successful.data.currentRating, 1500);
+  const second = codechefHarness(async () => { throw new Error("network offline"); }, first.storage);
+  const fallback = await second.provider.sync({ force: true });
+  assert.equal(fallback.cached, true);
+  assert.equal(fallback.data.currentRating, 1500);
+  assert.match(fallback.error, /network offline/);
+  assert.equal(first.storage.get(first.api.codechefPublicCacheKey), before);
+});
+
+test("CodeChef manual refresh rereads saved data without making a network request", async () => {
+  let calls = 0;
+  const harness = codechefHarness(async () => { calls++; throw new Error("should not fetch"); });
+  harness.manual.save({ highestRating: 1400 });
+  const refreshed = harness.manual.read();
+  assert.equal(refreshed.data.highestRating, 1400);
+  assert.equal(calls, 0);
+});
+
+test("CodeChef integration preserves journal, event, legacy and all other provider data", async () => {
+  const seed = new Map([
+    ["semester4GitHub.public.v1", JSON.stringify({ data: { profile: { login: "kept" } } })],
+    ["semester4LeetCode.public.v1", JSON.stringify({ data: { username: "kept" } })],
+    ["semester4Codeforces.public.v1", JSON.stringify({ data: { username: "kept" } })],
+    ["semester4Data", JSON.stringify({ dsa: 9, openSource: 3, codeforces: 7, codechef: 2, events: 4 })]
+  ]);
+  const { api, storage, manual } = codechefHarness(null, seed);
+  api.saveDailyRecord("2026-12-25", entry({ dsa: 8, codeforces: 3, codechef: 2, events: 1 }));
+  api.addEvent({ name: "Kept field note", category: "Meetup", status: "Registered", startDate: "2026-12-30" });
+  const before = Object.fromEntries(["semester4Journal.v1", "semester4Data", "semester4GitHub.public.v1", "semester4LeetCode.public.v1", "semester4Codeforces.public.v1"].map((key) => [key, storage.get(key)]));
+  const totals = { ...api.getStatistics("2026-12-25").totals };
+  const eventName = api.getStateSnapshot().events[0].name;
+  manual.save({ ratedContests: 3 });
+  assert.equal(storage.get(api.codechefManualKey) !== undefined, true);
+  for (const [key, value] of Object.entries(before)) assert.equal(storage.get(key), value);
+  assert.deepEqual({ ...api.getStatistics("2026-12-25").totals }, totals);
+  assert.equal(api.getStateSnapshot().events[0].name, eventName);
+});

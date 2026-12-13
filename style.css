@@ -938,6 +938,19 @@ input::placeholder,textarea::placeholder {
 .codeforces-row h4,.codeforces-row>a { display:block; margin:0 0 6px; font-size:13px; font-weight:500; text-decoration:none; color:var(--text-primary); }
 .codeforces-row>a:hover { color:var(--accent); }
 .codeforces-row .github-meta { display:block; }
+.codechef { border-top:1px solid var(--border-subtle); }
+.codechef-profile { gap:12px 24px; }
+.codechef-data-note { margin:18px 0 0; max-width:900px; color:var(--text-secondary); font:10px/1.7 var(--mono); }
+.codechef-columns { display:grid; grid-template-columns:1fr 1fr; gap:clamp(30px,6vw,90px); padding-top:48px; }
+.codechef-columns h3 { font:500 25px var(--serif); margin:0; }
+.codechef-columns .github-list { border-top:1px solid var(--border); margin-top:20px; }
+.codechef-form { border-top:1px solid var(--border); padding:20px 0; }
+.codechef-form label { display:grid; gap:8px; color:var(--text-secondary); font:9px/1.5 var(--mono); text-transform:uppercase; }
+.codechef-input-grid { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin:0 0 18px; }
+.codechef-form input { min-width:0; border:1px solid var(--border); background:var(--bg-secondary); color:var(--text-primary); padding:11px; font:11px var(--mono); }
+.codechef-form input:focus { outline:1px solid var(--accent); }
+.codechef-form .eyebrow { margin:0 0 16px; }
+.codechef-form [role="status"] { color:var(--text-secondary); font:9px/1.6 var(--mono); }
 .find {
   padding-top:100px;
   padding-bottom:28px
@@ -1036,6 +1049,7 @@ input::placeholder,textarea::placeholder {
 @media(max-width:850px) {
   .github-columns { gap:30px; }
   .codeforces-columns { gap:30px; }
+  .codechef-columns { gap:30px; }
   .analytics-grid {
     gap:32px 28px
   }
@@ -1098,6 +1112,7 @@ input::placeholder,textarea::placeholder {
   #github-refreshed { margin-left:0; width:100%; }
   .github-columns { grid-template-columns:1fr; gap:36px; }
   .codeforces-columns { grid-template-columns:1fr; gap:36px; }
+  .codechef-columns { grid-template-columns:1fr; gap:36px; }
   .analytics-grid {
     grid-template-columns:1fr;
     gap:30px;

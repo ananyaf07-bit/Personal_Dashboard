@@ -15,3 +15,9 @@ The profile query requests solved counts by difficulty, public submission totals
 Codeforces uses its official anonymous public API in JSONP mode: `user.info?handles=ananyaf07`, `user.rating?handle=ananyaf07`, and `user.status?handle=ananyaf07&from=1&count=1000`. JSONP is supported by the official API and allows this static browser app to read the response without a CORS proxy. Requests are spaced at least 2.1 seconds apart to respect the [official API call limit](https://codeforces.com/apiHelp). Public data is cached separately under `semester4Codeforces.public.v1` for 30 minutes.
 
 The solved count deduplicates accepted problems only within the latest 1,000 submissions. It is a bounded recent sample, not the account's all-time total. Recent accepted problems, their indices, ratings, and tags are shown when the API response includes those fields. Codeforces data does not change manual Codeforces counts, other provider caches, event records, or legacy totals.
+
+## CodeChef integration
+
+CodeChef does not document a general public statistics API. The public profile at `https://www.codechef.com/users/amaze_card_53` is linked in the dashboard, but profile-page scraping is not treated as a stable integration and no third-party relay is used. CodeChef's [FAQ](https://www.codechef.com/faq/) describes a user profile as public; this does not provide an API contract. The dashboard therefore marks all statistics as manually maintained, shows the current rating as **Unrated** until entered, and reports contest history as unavailable until manually added.
+
+Manual values and contest entries are stored separately under `semester4CodeChef.manual.v1`. Reloading saved stats reads only this local record. It never changes the daily tracker, legacy totals, events, or another provider. The shared provider cache boundary is prepared for a future reliable public data source, but no CodeChef network request is currently made.
