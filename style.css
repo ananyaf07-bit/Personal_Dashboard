@@ -924,6 +924,10 @@ input::placeholder,textarea::placeholder {
 .github-disclaimer,.github-empty { color:var(--text-secondary); font:11px/1.6 var(--mono); }
 .github-disclaimer { margin:12px 0 0; }
 .github-empty { padding:18px 0; }
+.leetcode { border-top:1px solid var(--border-subtle); }
+.leetcode .leetcode-profile { gap:12px 24px; }
+.leetcode-source-note { margin:18px 0 0; max-width:850px; color:var(--text-secondary); font:10px/1.7 var(--mono); }
+.leetcode-source-note a { color:var(--accent); }
 .find {
   padding-top:100px;
   padding-bottom:28px
@@ -1125,10 +1129,11 @@ input::placeholder,textarea::placeholder {
     height:58px
   }
   .site-header nav {
-    gap:13px
+    gap:7px
   }
   .site-header nav a {
-    font-size:9px
+    font-size:8px;
+    letter-spacing:.04em
   }
   .wordmark {
     font-size:17px

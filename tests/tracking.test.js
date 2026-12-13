@@ -23,7 +23,8 @@ function createHarness(existingStorage = new Map()) {
     String,
     Number,
     RegExp,
-    Error
+    Error,
+    URLSearchParams
   };
   vm.createContext(context);
   vm.runInContext(appSource, context, { filename: "script.js" });
@@ -340,4 +341,139 @@ test("GitHub cache and sync preserve daily entries and event records", async () 
 test("GitHub provider identifies an invalid username", async () => {
   const { provider } = providerHarness(async () => mockResponse(404, {}));
   assert.match((await provider.sync()).error, /username was not found/i);
+});
+
+function leetcodePayload({ stats = true, contest = true } = {}) {
+  return { data: {
+    matchedUser: { username: "ananyaf07", submitStats: stats ? {
+      acSubmissionNum: [
+        { difficulty: "All", count: 120, submissions: 150 },
+        { difficulty: "Easy", count: 35, submissions: 45 },
+        { difficulty: "Medium", count: 65, submissions: 80 },
+        { difficulty: "Hard", count: 20, submissions: 25 }
+      ],
+      totalSubmissionNum: [{ difficulty: "All", count: 100, submissions: 200 }]
+    } : undefined },
+    userContestRanking: contest ? { rating: 1520.5, globalRanking: 45678 } : null
+  } };
+}
+function leetcodeResponse(status, body, headers = {}) {
+  return { status, ok: status >= 200 && status < 300, headers: { get(name) { return headers[name] || null; } }, async json() { return body; } };
+}
+function leetcodeProviderHarness(fetchImpl, seed = new Map()) {
+  const { api, storage } = createHarness(seed);
+  const provider = api.createLeetCodeProvider({ username: "ananyaf07", storage: {
+    getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+    setItem(key, value) { storage.set(key, String(value)); }
+  }, fetchImpl, now: () => new Date().toISOString() });
+  return { api, storage, provider };
+}
+function successfulLeetCodeFetch(calls = []) {
+  return async (url, options) => {
+    calls.push({ url, options });
+    return leetcodeResponse(200, leetcodePayload());
+  };
+}
+
+test("LeetCode retrieves public profile stats without credentials or submission-history queries", async () => {
+  const calls = [];
+  const { provider } = leetcodeProviderHarness(successfulLeetCodeFetch(calls));
+  const result = await provider.sync();
+  assert.equal(result.data.username, "ananyaf07");
+  assert.equal(result.data.profileUrl, "https://leetcode.com/u/ananyaf07/");
+  assert.deepEqual({ ...result.data.stats }, { totalSolved: 120, easy: 35, medium: 65, hard: 20, totalSubmissions: 200, acceptanceRate: 75 });
+  assert.equal(result.data.contest.rating, 1520.5);
+  assert.equal(result.data.contest.globalRanking, 45678);
+  assert.equal(calls.length, 1);
+  assert.ok(calls[0].url.startsWith("https://proxy.cors.dev/https://leetcode.com/graphql?"));
+  assert.doesNotMatch(new URL(calls[0].url).searchParams.get("query"), /recentAcSubmissionList/);
+  assert.equal(calls[0].options.method, "GET");
+  assert.equal(calls[0].options.credentials, "omit");
+  assert.equal(calls[0].options.headers.Cookie, undefined);
+});
+
+test("LeetCode missing fields remain unavailable instead of becoming zero", async () => {
+  const { provider } = leetcodeProviderHarness(async (url) => {
+    return leetcodeResponse(200, { data: { matchedUser: { username: "ananyaf07" }, userContestRanking: null } });
+  });
+  const result = await provider.sync();
+  assert.equal(result.data.stats.totalSolved, null);
+  assert.equal(result.data.stats.easy, null);
+  assert.equal(result.data.stats.totalSubmissions, null);
+  assert.equal(result.data.stats.acceptanceRate, null);
+  assert.equal(result.data.contest.rating, null);
+  assert.equal(result.data.contest.globalRanking, null);
+});
+
+test("LeetCode supports an unavailable contest and submission statistics response", async () => {
+  const { provider } = leetcodeProviderHarness(async () => leetcodeResponse(200, leetcodePayload({ stats: false, contest: false })));
+  const result = await provider.sync();
+  assert.equal(result.data.stats.totalSolved, null);
+  assert.equal(result.data.contest.rating, null);
+});
+
+test("LeetCode reports network errors and retains the previous successful cache", async () => {
+  const first = leetcodeProviderHarness(successfulLeetCodeFetch());
+  await first.provider.sync();
+  const cacheBefore = first.storage.get(first.api.leetcodeCacheKey);
+  const second = leetcodeProviderHarness(async () => { throw new Error("offline"); }, first.storage);
+  const result = await second.provider.sync({ force: true });
+  assert.equal(result.cached, true);
+  assert.equal(result.data.stats.totalSolved, 120);
+  assert.match(result.error, /offline/);
+  assert.equal(first.storage.get(first.api.leetcodeCacheKey), cacheBefore);
+});
+
+test("LeetCode rate limiting returns a cached snapshot and does not retry or overwrite it", async () => {
+  const first = leetcodeProviderHarness(successfulLeetCodeFetch());
+  await first.provider.sync();
+  const cacheBefore = first.storage.get(first.api.leetcodeCacheKey);
+  let calls = 0;
+  const second = leetcodeProviderHarness(async () => { calls++; return leetcodeResponse(429, { message: "Too many requests" }, { "Retry-After": "90" }); }, first.storage);
+  const result = await second.provider.sync({ force: true });
+  assert.equal(calls, 1);
+  assert.equal(result.rateLimited, true);
+  assert.match(result.error, /rate-limited.*90 seconds/i);
+  assert.equal(result.data.stats.totalSolved, 120);
+  assert.equal(first.storage.get(first.api.leetcodeCacheKey), cacheBefore);
+});
+
+test("LeetCode recognizes a GraphQL rate-limit error returned with HTTP 200", async () => {
+  const { provider } = leetcodeProviderHarness(async () => leetcodeResponse(200, { data: { matchedUser: null }, errors: [{ message: "Too many requests; rate limit exceeded." }] }));
+  const result = await provider.sync();
+  assert.equal(result.rateLimited, true);
+  assert.match(result.error, /rate-limited/i);
+});
+
+test("Manual LeetCode refresh bypasses its cache freshness window", async () => {
+  let calls = 0;
+  const harness = leetcodeProviderHarness(async (url, options) => { calls++; return successfulLeetCodeFetch()(url, options); });
+  await harness.provider.sync();
+  assert.equal(calls, 1);
+  await harness.provider.sync();
+  assert.equal(calls, 1);
+  await harness.provider.sync({ force: true });
+  assert.equal(calls, 2);
+});
+
+test("LeetCode integration preserves daily, event, GitHub cache and legacy data", async () => {
+  const seed = new Map([
+    ["semester4GitHub.public.v1", JSON.stringify({ data: { profile: { login: "kept" } }, fetchedAt: "2026-01-01T00:00:00.000Z" })],
+    ["semester4Data", JSON.stringify({ dsa: 9, openSource: 3, codeforces: 1, codechef: 2, events: 4 })]
+  ]);
+  const { api, storage, provider } = leetcodeProviderHarness(successfulLeetCodeFetch(), seed);
+  api.saveDailyRecord("2026-12-25", entry({ dsa: 8, events: 1 }));
+  api.addEvent({ name: "Still here", category: "Meetup", status: "Registered", startDate: "2026-12-30" });
+  const beforeJournal = storage.get("semester4Journal.v1");
+  const beforeEvents = api.getStateSnapshot().events[0].name;
+  const beforeGitHub = storage.get("semester4GitHub.public.v1");
+  const beforeLegacy = storage.get("semester4Data");
+  const beforeTotals = { ...api.getStatistics("2026-12-25").totals };
+  await provider.sync();
+  assert.equal(storage.get(api.leetcodeCacheKey) !== undefined, true);
+  assert.equal(storage.get("semester4Journal.v1"), beforeJournal);
+  assert.equal(storage.get("semester4GitHub.public.v1"), beforeGitHub);
+  assert.equal(storage.get("semester4Data"), beforeLegacy);
+  assert.deepEqual({ ...api.getStatistics("2026-12-25").totals }, beforeTotals);
+  assert.equal(api.getStateSnapshot().events[0].name, beforeEvents);
 });

@@ -12,6 +12,9 @@ const REFLECTION_FIELDS = ["win", "challenge", "priority"];
 const GITHUB_CACHE_KEY = "semester4GitHub.public.v1";
 const GITHUB_USERNAME = "ananyaf07-bit";
 const GITHUB_API_BASE = "https://api.github.com";
+const LEETCODE_CACHE_KEY = "semester4LeetCode.public.v1";
+const LEETCODE_USERNAME = "ananyaf07";
+const LEETCODE_GRAPHQL_URL = "https://proxy.cors.dev/https://leetcode.com/graphql";
 
 // Original field notes: deterministic by local calendar date, with no network request.
 const QUOTES = [
@@ -481,6 +484,108 @@ function createPublicProvider({ username, storage = globalThis.localStorage, fet
 
 const githubProvider = createPublicProvider({ username: GITHUB_USERNAME });
 
+// Shared browser cache contract for read-only external providers (LeetCode now,
+// and future providers): fresh data is reused, failed refreshes never replace it.
+function createCachedProvider({ providerName = "Provider", cacheKey, storage = globalThis.localStorage, now = () => new Date().toISOString(), ttlMs = 30 * 60 * 1000, load }) {
+  const readCache = () => {
+    try { const value = JSON.parse(storage?.getItem(cacheKey) || "null"); return value && value.data ? value : null; }
+    catch { return null; }
+  };
+  const writeCache = (value) => { try { storage?.setItem(cacheKey, JSON.stringify(value)); } catch {} };
+  async function sync({ force = false } = {}) {
+    const cached = readCache();
+    if (!force && cached?.fetchedAt && Date.now() - Date.parse(cached.fetchedAt) < ttlMs) return { ...cached, cached: true, error: null };
+    try {
+      const data = await load();
+      const result = { data, fetchedAt: now() };
+      writeCache(result);
+      return { ...result, cached: false, rateLimited: false, error: null };
+    } catch (error) {
+      const rateLimited = error?.code === "rate_limit";
+      const detail = error?.retryAfter ? ` Try again in ${error.retryAfter} seconds.` : " Try again later.";
+      const message = rateLimited ? `${providerName} refresh was rate-limited.${detail}` : error?.message || `Could not reach ${providerName}.`;
+      return { data: cached?.data || null, fetchedAt: cached?.fetchedAt || null, cached: Boolean(cached), rateLimited, error: message };
+    }
+  }
+  return { sync, readCache };
+}
+
+const LEETCODE_DASHBOARD_QUERY = `query leetcodeDashboard($username: String!) {
+  matchedUser(username: $username) {
+    username
+    profile { ranking }
+    submitStats: submitStatsGlobal {
+      acSubmissionNum { difficulty count submissions }
+      totalSubmissionNum { difficulty count submissions }
+    }
+  }
+  userContestRanking(username: $username) { rating globalRanking }
+}`;
+
+function nullableNumber(value) {
+  return value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value)) ? Number(value) : null;
+}
+function leetcodeDifficultyCount(records, difficulty, field = "count") {
+  if (!Array.isArray(records)) return null;
+  return nullableNumber(records.find((record) => record?.difficulty === difficulty)?.[field]);
+}
+function normalizeLeetCodeResponse(payload, username = LEETCODE_USERNAME) {
+  const user = payload?.data?.matchedUser;
+  const gqlErrors = Array.isArray(payload?.errors) ? payload.errors : [];
+  const rateError = gqlErrors.find((item) => /rate limit|too many requests|try again later/i.test(item?.message || ""));
+  if (rateError) { const error = new Error(rateError.message); error.code = "rate_limit"; throw error; }
+  if (!user) {
+    const message = gqlErrors[0]?.message || "LeetCode username was not found.";
+    const error = new Error(message);
+    if (/rate limit|too many requests|try again later/i.test(message)) error.code = "rate_limit";
+    else if (/does not exist|no such user|unknown user/i.test(message) || !gqlErrors.length) error.code = "invalid_username";
+    throw error;
+  }
+  if (gqlErrors.length) throw new Error(gqlErrors[0]?.message || "LeetCode returned a partial GraphQL response.");
+  const accepted = user.submitStats?.acSubmissionNum;
+  const attempts = user.submitStats?.totalSubmissionNum;
+  const easy = leetcodeDifficultyCount(accepted, "Easy");
+  const medium = leetcodeDifficultyCount(accepted, "Medium");
+  const hard = leetcodeDifficultyCount(accepted, "Hard");
+  const reportedTotal = leetcodeDifficultyCount(accepted, "All");
+  const totalSolved = reportedTotal ?? ([easy, medium, hard].some((value) => value !== null)
+    ? [easy, medium, hard].reduce((total, value) => total + (value || 0), 0) : null);
+  const acceptedSubmissions = leetcodeDifficultyCount(accepted, "All", "submissions");
+  const totalSubmissions = leetcodeDifficultyCount(attempts, "All", "submissions");
+  const acceptanceRate = acceptedSubmissions !== null && totalSubmissions > 0
+    ? (acceptedSubmissions / totalSubmissions) * 100 : null;
+  return {
+    username: user.username || username,
+    profileUrl: `https://leetcode.com/u/${encodeURIComponent(user.username || username)}/`,
+    stats: { totalSolved, easy, medium, hard, totalSubmissions, acceptanceRate },
+    contest: { rating: nullableNumber(payload?.data?.userContestRanking?.rating), globalRanking: nullableNumber(payload?.data?.userContestRanking?.globalRanking) }
+  };
+}
+function createLeetCodeProvider({ username = LEETCODE_USERNAME, storage = globalThis.localStorage, fetchImpl = globalThis.fetch, now = () => new Date().toISOString() } = {}) {
+  const cache = createCachedProvider({ providerName: "LeetCode", cacheKey: LEETCODE_CACHE_KEY, storage, now, ttlMs: 30 * 60 * 1000, load: async () => {
+    if (typeof fetchImpl !== "function") throw new Error("LeetCode data is unavailable in this environment.");
+    const request = async (query, variables) => {
+      const params = new URLSearchParams({ query, variables: JSON.stringify(variables) });
+      const response = await fetchImpl(`${LEETCODE_GRAPHQL_URL}?${params}`, {
+        method: "GET", credentials: "omit", headers: { Accept: "application/json" }
+      });
+      if (response.status === 403 || response.status === 429) {
+        let message = "";
+        try { message = (await response.json())?.message || ""; } catch {}
+        const error = new Error(message || "LeetCode API rate limit reached."); error.code = "rate_limit";
+        error.retryAfter = response.headers?.get?.("Retry-After") || null;
+        throw error;
+      }
+      if (!response.ok) throw new Error(`LeetCode request failed (${response.status}).`);
+      try { return await response.json(); } catch { throw new Error("LeetCode returned an unreadable response."); }
+    };
+    const payload = await request(LEETCODE_DASHBOARD_QUERY, { username });
+    return normalizeLeetCodeResponse(payload, username);
+  } });
+  return cache;
+}
+const leetcodeProvider = createLeetCodeProvider();
+
 // ----- UI rendering -----
 function setText(id, value) {
   const element = document.getElementById(id);
@@ -790,6 +895,38 @@ async function refreshGitHub(force = false) {
   if (button) button.disabled = false;
 }
 
+function displayLeetCodeNumber(value) {
+  return value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString();
+}
+function renderLeetCode(snapshot) {
+  if (!snapshot?.data) return;
+  const { stats = {}, contest = {} } = snapshot.data;
+  const profileLink = document.getElementById("leetcode-profile-link");
+  if (profileLink) {
+    profileLink.href = snapshot.data.profileUrl || `https://leetcode.com/u/${encodeURIComponent(snapshot.data.username || LEETCODE_USERNAME)}/`;
+    profileLink.textContent = `@${snapshot.data.username || LEETCODE_USERNAME} ↗`;
+  }
+  setText("leetcode-total-solved", displayLeetCodeNumber(stats.totalSolved));
+  setText("leetcode-easy", displayLeetCodeNumber(stats.easy));
+  setText("leetcode-medium", displayLeetCodeNumber(stats.medium));
+  setText("leetcode-hard", displayLeetCodeNumber(stats.hard));
+  setText("leetcode-submissions", displayLeetCodeNumber(stats.totalSubmissions));
+  setText("leetcode-acceptance", stats.acceptanceRate === null || stats.acceptanceRate === undefined ? "—" : `${Number(stats.acceptanceRate).toFixed(1)}%`);
+  setText("leetcode-rating", displayLeetCodeNumber(contest.rating));
+  setText("leetcode-rank", displayLeetCodeNumber(contest.globalRanking));
+  setText("leetcode-refreshed", snapshot.fetchedAt ? `LAST REFRESHED · ${new Date(snapshot.fetchedAt).toLocaleString()}` : "Not synced yet");
+}
+async function refreshLeetCode(force = false) {
+  const status = document.getElementById("leetcode-sync-status");
+  const button = document.getElementById("leetcode-refresh");
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Syncing public LeetCode data…";
+  const snapshot = await leetcodeProvider.sync({ force });
+  renderLeetCode(snapshot);
+  if (status) status.textContent = snapshot.error ? `${snapshot.error}${snapshot.data ? " Showing last successful sync." : " No cached data is available."}` : snapshot.cached ? "Showing recently synced public data." : "Public LeetCode data synced.";
+  if (button) button.disabled = false;
+}
+
 // ----- Form actions -----
 function readDailyForm(form) {
   const checkins = Object.fromEntries(CHECKIN_FIELDS.map((name) => [
@@ -855,6 +992,8 @@ globalThis.Semester4Journal = {
   saveDailyRecord
   ,addEvent, updateEvent, deleteEvent, getEventHistory, getEventStatistics,
   createPublicProvider, describeGitHubEvent, githubCacheKey: GITHUB_CACHE_KEY
+  ,createCachedProvider, createLeetCodeProvider, normalizeLeetCodeResponse,
+  leetcodeCacheKey: LEETCODE_CACHE_KEY
 };
 
 // ----- Start the page -----
@@ -871,6 +1010,12 @@ function initializeApp() {
     if (cached) renderGitHub(cached);
     refreshGitHub(false);
     document.getElementById("github-refresh")?.addEventListener("click", () => refreshGitHub(true));
+  }
+  if (document.getElementById("leetcode-total-solved")) {
+    const cached = leetcodeProvider.readCache();
+    if (cached) renderLeetCode(cached);
+    refreshLeetCode(false);
+    document.getElementById("leetcode-refresh")?.addEventListener("click", () => refreshLeetCode(true));
   }
   document.getElementById("daily-form")?.addEventListener("submit", handleDailySave);
   document.getElementById("event-form")?.addEventListener("submit", handleEventSave);
