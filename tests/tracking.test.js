@@ -892,3 +892,49 @@ test("Skill starter catalog contains the requested initial roadmap", () => {
   assert.deepEqual(Array.from(catalog["AI and Machine Learning"]), ["NumPy", "Pandas", "Scikit-learn", "PyTorch", "LLM APIs", "RAG", "AI Agents", "FastAPI"]);
   assert.deepEqual(Array.from(catalog["Developer Tools"]), ["Git and GitHub", "Linux", "Docker", "Testing", "Cloud Fundamentals"]);
 });
+
+test("V5.1 GitHub activity summaries count only evidenced public signals and authored PRs", () => {
+  const { api } = createHarness();
+  const events = [
+    { type: "PushEvent", public: true, actor: { login: "ananyaf07-bit" }, payload: { commits: [{ sha: "abc" }, { sha: "def" }] } },
+    { type: "PushEvent", public: true, actor: { login: "ananyaf07-bit" }, payload: { size: 99 } },
+    { type: "PullRequestEvent", public: true, actor: { login: "other" }, repo: { name: "org/repo" }, created_at: "2026-12-01T00:00:00Z", payload: { action: "opened", pull_request: { user: { login: "ananyaf07-bit" }, number: 2, title: "Fix", html_url: "https://github.com/org/repo/pull/2", created_at: "2026-12-01T00:00:00Z" } } },
+    { type: "PullRequestEvent", public: true, repo: { name: "org/repo" }, payload: { action: "closed", pull_request: { user: { login: "ananyaf07-bit" }, number: 2, title: "Fix", html_url: "https://github.com/org/repo/pull/2", merged_at: "2026-12-02T00:00:00Z" } } },
+    { type: "PullRequestEvent", public: true, repo: { name: "org/repo" }, payload: { pull_request: { user: { login: "someone-else" }, number: 4, html_url: "https://github.com/org/repo/pull/4" } } },
+    { type: "PullRequestEvent", public: false, repo: { name: "org/repo" }, payload: { pull_request: { user: { login: "ananyaf07-bit" }, number: 5, html_url: "https://github.com/org/repo/pull/5" } } }
+  ];
+  assert.equal(api.collectGitHubPullRequests(events).length, 1);
+  const summary = api.summarizeGitHubActivity(events);
+  assert.equal(summary.pushEvents, 2);
+  assert.equal(summary.commits, 2);
+  assert.equal(summary.authoredPRs, 1);
+  assert.equal(summary.mergedPRs, 1);
+  assert.equal(api.summarizeGitHubActivity([{ type: "PushEvent", payload: { size: 9 } }]).commits, null);
+});
+
+test("V5.1 platform evidence is user attached and changes only a skill evidence field", () => {
+  const seed = new Map([["semester4GitHub.public.v1", "gh-cache"], ["semester4LeetCode.public.v1", "lc-cache"], ["semester4Codeforces.public.v1", "cf-cache"]]);
+  const { api, storage } = createHarness(seed);
+  api.saveDailyRecord("2026-12-25", entry({ dsa: 8, codeforces: 3 }));
+  api.addEvent({ name: "Kept event", category: "Meetup", status: "Registered", startDate: "2026-12-30" });
+  const id = api.addCareerRecord("skills", { name: "Java", category: "Programming", status: "Learning", level: "Beginner" });
+  const signal = { provider: "Codeforces · official public API", title: "3 unique solved problems", url: "https://codeforces.com/profile/ananyaf07" };
+  assert.equal(api.attachPlatformEvidence(id, signal), true);
+  assert.equal(api.attachPlatformEvidence(id, signal), false);
+  const skill = api.listCareerRecords("skills")[0];
+  assert.equal(skill.status, "Learning");
+  assert.equal(skill.level, "Beginner");
+  assert.match(skill.evidence, /3 unique solved problems/);
+  assert.equal(api.getDailyRecord("2026-12-25").output.dsa, 8);
+  assert.equal(api.getDailyRecord("2026-12-25").output.codeforces, 3);
+  assert.equal(api.getStateSnapshot().events[0].name, "Kept event");
+  for (const [key, value] of seed) assert.equal(storage.get(key), value);
+});
+
+test("V5.1 provider status distinguishes successful, cached and stale failure states", () => {
+  const { api } = createHarness();
+  assert.equal(api.providerStatusMessage("GitHub", { cached: false }).startsWith("GitHub data synced"), true);
+  assert.match(api.providerStatusMessage("GitHub", { cached: true, fetchedAt: "2026-12-14T10:00:00Z" }), /Showing cached GitHub data/);
+  assert.match(api.providerStatusMessage("GitHub", { cached: true, data: {}, fetchedAt: "2026-12-14T10:00:00Z", error: "Rate limited" }), /Rate limited\. Showing cached data/);
+  assert.match(api.providerStatusMessage("GitHub", { error: "Network failure" }), /No cached data is available/);
+});

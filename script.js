@@ -24,6 +24,9 @@ const CODECHEF_PROFILE_URL = `https://www.codechef.com/users/${CODECHEF_USERNAME
 const CODECHEF_MANUAL_KEY = "semester4CodeChef.manual.v1";
 const CODECHEF_PUBLIC_CACHE_KEY = "semester4CodeChef.public.v1";
 let codeforcesJsonpSequence = 0;
+let currentGitHubPullRequests = [];
+let currentGitHubRepositoryCandidates = [];
+let currentPlatformEvidenceSignals = [];
 
 // Original field notes: deterministic by local calendar date, with no network request.
 const QUOTES = [
@@ -488,6 +491,46 @@ function renderCareer() {
   const groups = getCareerAnalytics();
   const skillStats = document.getElementById("skills-summary"); if (skillStats) skillStats.textContent = Object.entries(groups.skillsByStatus).map(([status, count]) => `${status}: ${count}`).join(" · ") || "No skills recorded";
   const appStats = document.getElementById("applications-summary"); if (appStats) appStats.textContent = ["Interested", "Preparing", "Applied", "Assessment", "Interview", "Offer", "Rejected", "Withdrawn"].map((status) => `${status}: ${groups.applicationsByStatus[status] || 0}`).join(" · ");
+  renderPlatformEvidence();
+}
+function renderPlatformEvidence() {
+  const select = document.getElementById("platform-evidence-skill"), list = document.getElementById("platform-evidence-list");
+  if (!select || !list) return;
+  const selected = select.value;
+  select.replaceChildren(); const option = document.createElement("option"); option.value = ""; option.textContent = "Choose a saved skill"; select.append(option);
+  listCareerRecords("skills").forEach((skill) => { const item = document.createElement("option"); item.value = skill.id; item.textContent = skill.name; select.append(item); });
+  if (listCareerRecords("skills").some((skill) => skill.id === selected)) select.value = selected;
+  const signals = createPlatformEvidence({ github: githubProvider.readCache(), leetcode: leetcodeProvider.readCache(), codeforces: codeforcesProvider.readCache() });
+  currentPlatformEvidenceSignals = signals; list.replaceChildren();
+  if (!signals.length) { appendText(list, "p", "github-empty", "No cached platform evidence available. Provider data remains separate until you attach a signal."); return; }
+  signals.forEach((signal, index) => { const article = document.createElement("article"); article.className = "platform-evidence-item"; appendText(article, "strong", "", signal.title); appendText(article, "span", "github-meta", `${signal.provider} · ${signal.detail}`); const button = appendText(article, "button", "github-refresh", "ATTACH AS EVIDENCE"); button.type = "button"; button.dataset.platformEvidence = String(index); list.append(article); });
+}
+function renderGitHubDiscovery(snapshot) {
+  const data = snapshot?.data || {}, events = Array.isArray(data.events) ? data.events : [];
+  currentGitHubPullRequests = collectGitHubPullRequests(events);
+  currentGitHubRepositoryCandidates = (Array.isArray(data.repositories) ? data.repositories : []).filter((repo) => repo && repo.private !== true && repo.name);
+  const summary = summarizeGitHubActivity(events);
+  [["github-push-events", summary.pushEvents], ["github-commit-sample", summary.commits], ["github-authored-prs", summary.authoredPRs], ["github-merged-prs", summary.mergedPRs]].forEach(([id, value]) => setText(id, value == null ? "Unavailable" : String(value)));
+  const prs = document.getElementById("github-pr-candidates");
+  if (prs) {
+    prs.replaceChildren();
+    if (!currentGitHubPullRequests.length) appendText(prs, "p", "github-empty", "No authored pull requests identified in the returned public event sample.");
+    currentGitHubPullRequests.forEach((candidate) => { const card = document.createElement("article"); card.className = "github-event"; const link = document.createElement("a"); link.href = candidate.url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = candidate.title; card.append(link); appendText(card, "span", "github-meta", `${candidate.repository} · ${candidate.status}${candidate.dateOpened ? ` · ${formatGitHubDate(candidate.dateOpened)}` : ""}`); const exists = state.career.contributions.some((entry) => entry.prUrl === candidate.url); const button = appendText(card, "button", "github-refresh", exists ? "ALREADY RECORDED" : "CONFIRM & ADD TO OPEN SOURCE"); button.type = "button"; button.disabled = exists; button.dataset.confirmGithubPr = candidate.url; prs.append(card); });
+  }
+  const projects = document.getElementById("github-project-candidates");
+  if (projects) {
+    projects.replaceChildren();
+    if (!currentGitHubRepositoryCandidates.length) appendText(projects, "p", "github-empty", "No public repositories available for review.");
+    currentGitHubRepositoryCandidates.forEach((repo) => { const url = /^https:\/\/github\.com\//i.test(repo.html_url || "") ? repo.html_url : `https://github.com/${GITHUB_USERNAME}/${encodeURIComponent(repo.name)}`; const card = document.createElement("article"); card.className = "github-event"; const link = document.createElement("a"); link.href = url; link.target = "_blank"; link.rel = "noopener noreferrer"; link.textContent = repo.name; card.append(link); const stars = Number.isFinite(Number(repo.stargazers_count)) && repo.stargazers_count !== null ? `★ ${Number(repo.stargazers_count)}` : "Stars unavailable"; appendText(card, "span", "github-meta", [repo.language || "Language unavailable", stars, repo.updated_at ? formatGitHubDate(repo.updated_at) : "Update date unavailable"].join(" · ")); appendText(card, "p", "", repo.description || "No description provided."); const exists = state.career.projects.some((entry) => entry.githubUrl === url || entry.name.toLowerCase() === String(repo.name).toLowerCase()); const button = appendText(card, "button", "github-refresh", exists ? "ALREADY IN PORTFOLIO" : "ADD TO PORTFOLIO"); button.type = "button"; button.disabled = exists; button.dataset.confirmGithubProject = repo.name; projects.append(card); });
+  }
+}
+function handlePlatformReview(event) {
+  const evidenceButton = event.target.closest("[data-platform-evidence]");
+  if (evidenceButton) { const status = document.getElementById("platform-evidence-status"); const skillId = document.getElementById("platform-evidence-skill")?.value; const signal = currentPlatformEvidenceSignals[Number(evidenceButton.dataset.platformEvidence)]; if (!skillId) { if (status) status.textContent = "Choose a saved skill before attaching evidence."; return; } if (attachPlatformEvidence(skillId, signal)) { if (status) status.textContent = "Evidence attached. Skill status and proficiency were not changed."; renderCareer(); } else if (status) status.textContent = "This evidence is already attached, or could not be saved."; return; }
+  const prButton = event.target.closest("[data-confirm-github-pr]");
+  if (prButton) { const item = currentGitHubPullRequests.find((candidate) => candidate.url === prButton.dataset.confirmGithubPr); if (!item || state.career.contributions.some((entry) => entry.prUrl === item.url)) return; const saved = addCareerRecord("contributions", { repository: item.repository, status: item.status, prTitle: item.title, dateOpened: item.dateOpened ? item.dateOpened.slice(0, 10) : "", dateMerged: item.dateMerged ? item.dateMerged.slice(0, 10) : "", prUrl: item.url }); if (saved) { renderCareer(); renderGitHub(githubProvider.readCache()); } return; }
+  const projectButton = event.target.closest("[data-confirm-github-project]");
+  if (projectButton) { const repo = currentGitHubRepositoryCandidates.find((candidate) => candidate.name === projectButton.dataset.confirmGithubProject); if (!repo) return; const url = /^https:\/\/github\.com\//i.test(repo.html_url || "") ? repo.html_url : `https://github.com/${GITHUB_USERNAME}/${encodeURIComponent(repo.name)}`; if (state.career.projects.some((entry) => entry.githubUrl === url || entry.name.toLowerCase() === String(repo.name).toLowerCase())) return; if (addCareerRecord("projects", { name: repo.name, description: repo.description || "", techStack: repo.language || "", githubUrl: url, status: "Planning" })) { renderCareer(); renderGitHub(githubProvider.readCache()); } }
 }
 function handleCareerForm(event) {
   event.preventDefault(); const form = event.currentTarget, collection = form.dataset.collection, values = Object.fromEntries(new FormData(form).entries());
@@ -1343,6 +1386,58 @@ function renderProfiles() {
 }
 
 const GITHUB_EVENT_TYPES = new Set(["PushEvent", "PullRequestEvent", "IssuesEvent", "CreateEvent", "WatchEvent"]);
+function collectGitHubPullRequests(events, username = GITHUB_USERNAME) {
+  const found = new Map();
+  (Array.isArray(events) ? events : []).filter((event) => event?.type === "PullRequestEvent" && event.public !== false).forEach((event) => {
+    const pr = event?.payload?.pull_request;
+    if (!pr || String(pr.user?.login || "").toLowerCase() !== String(username).toLowerCase()) return;
+    const repo = event?.repo?.name || "";
+    const url = typeof pr.html_url === "string" && /^https:\/\/github\.com\//i.test(pr.html_url) ? pr.html_url : "";
+    const number = pr.number ?? event?.payload?.number;
+    const link = url || (repo && number ? `https://github.com/${repo}/pull/${encodeURIComponent(number)}` : "");
+    if (!link) return;
+    const mergedAt = typeof pr.merged_at === "string" && pr.merged_at ? pr.merged_at : null;
+    const state = mergedAt ? "Merged" : (pr.state === "closed" || event.payload?.action === "closed" ? "Closed" : "PR Opened");
+    const candidate = { url: link, repository: repo, title: pr.title || "Pull request title unavailable", dateOpened: pr.created_at || event.created_at || "", dateMerged: mergedAt || "", status: state };
+    const previous = found.get(link);
+    if (!previous || (!previous.dateMerged && candidate.dateMerged)) found.set(link, candidate);
+  });
+  return Array.from(found.values());
+}
+function summarizeGitHubActivity(events, username = GITHUB_USERNAME) {
+  const list = Array.isArray(events) ? events : [];
+  const authored = collectGitHubPullRequests(list, username);
+  const pushes = list.filter((event) => event?.type === "PushEvent" && event.public !== false && (!event.actor?.login || event.actor.login.toLowerCase() === username.toLowerCase()));
+  const shas = new Set(); let commitCount = 0; let hasCommitLists = false;
+  pushes.forEach((event) => { if (!Array.isArray(event.payload?.commits)) return; hasCommitLists = true; event.payload.commits.forEach((commit) => { const sha = commit?.sha; if (sha) shas.add(sha); else commitCount++; }); });
+  return { pushEvents: pushes.length, commits: hasCommitLists ? (shas.size + commitCount) : null, authoredPRs: authored.length, mergedPRs: authored.filter((pr) => Boolean(pr.dateMerged)).length };
+}
+function createPlatformEvidence({ github, leetcode, codeforces } = {}) {
+  const signals = [];
+  const gh = github?.data || {};
+  (Array.isArray(gh.repositories) ? gh.repositories : []).filter((repo) => repo && repo.private !== true).forEach((repo) => signals.push({ provider: "GitHub", title: repo.full_name || repo.name || "Public repository", detail: [repo.language, Number.isFinite(Number(repo.stargazers_count)) ? `${Number(repo.stargazers_count)} stars` : ""].filter(Boolean).join(" · ") || "Public repository metadata", url: /^https:\/\/github\.com\//i.test(repo.html_url || "") ? repo.html_url : "" }));
+  collectGitHubPullRequests(gh.events).forEach((pr) => signals.push({ provider: "GitHub", title: pr.title, detail: `${pr.repository} · ${pr.status}`, url: pr.url }));
+  const lc = leetcode?.data || {}, stats = lc.stats || {}, contest = lc.contest || {};
+  if (stats.totalSolved != null) signals.push({ provider: "LeetCode · unofficial public GraphQL via CORS relay", title: `${stats.totalSolved} problems solved`, detail: "Public profile statistics; undocumented source", url: lc.profileUrl || "https://leetcode.com/u/ananyaf07/" });
+  if (contest.rating != null) signals.push({ provider: "LeetCode · unofficial public GraphQL via CORS relay", title: `Contest rating ${contest.rating}`, detail: contest.globalRanking == null ? "Global ranking unavailable" : `Global rank ${contest.globalRanking}`, url: lc.profileUrl || "https://leetcode.com/u/ananyaf07/" });
+  const cf = codeforces?.data || {};
+  if (cf.uniqueSolved != null) signals.push({ provider: "Codeforces · official public API", title: `${cf.uniqueSolved} unique solved problems`, detail: "Calculated from latest 1,000 submissions only", url: cf.profileUrl || `https://codeforces.com/profile/${encodeURIComponent(cf.username || CODEFORCES_USERNAME)}` });
+  (Array.isArray(cf.recentSolved) ? cf.recentSolved.slice(0, 10) : []).forEach((problem) => signals.push({ provider: "Codeforces · official public API", title: `${problem.index || ""} ${problem.name || "Accepted problem"}`.trim(), detail: problem.rating == null ? "Recent accepted submission · rating unavailable" : `Recent accepted submission · rating ${problem.rating}`, url: problem.contestId && problem.index ? `https://codeforces.com/contest/${encodeURIComponent(problem.contestId)}/problem/${encodeURIComponent(problem.index)}` : "" }));
+  return signals;
+}
+function attachPlatformEvidence(skillId, signal) {
+  const skill = listCareerRecords("skills").find((item) => item.id === skillId);
+  if (!skill || !signal) return false;
+  const line = `${signal.provider}: ${signal.title}${signal.url ? ` — ${signal.url}` : ""}`;
+  const entries = String(skill.evidence || "").split(/\r?\n/).filter(Boolean);
+  if (entries.includes(line)) return false;
+  return Boolean(updateCareerRecord("skills", skillId, { evidence: [...entries, line].join("\n") }));
+}
+function providerStatusMessage(name, snapshot) {
+  if (snapshot?.error) return `${snapshot.error}${/[.!?]$/.test(snapshot.error) ? "" : "."}${snapshot.data ? ` Showing cached data from ${snapshot.fetchedAt ? new Date(snapshot.fetchedAt).toLocaleString() : "the last successful sync"}.` : " No cached data is available."}`;
+  if (snapshot?.cached) return `Showing cached ${name} data${snapshot.fetchedAt ? ` from ${new Date(snapshot.fetchedAt).toLocaleString()}` : ""}.`;
+  return `${name} data synced successfully.`;
+}
 function describeGitHubEvent(event) {
   const actor = event?.actor?.login || "Someone";
   const repo = event?.repo?.name || "a repository";
@@ -1358,6 +1453,7 @@ function describeGitHubEvent(event) {
 }
 function renderGitHub(snapshot) {
   if (!snapshot?.data) return;
+  renderGitHubDiscovery(snapshot);
   const { profile, repositories, events } = snapshot.data;
   const count = (value) => value !== null && value !== undefined && value !== "" && Number.isFinite(Number(value)) ? String(Number(value)) : "—";
   setText("github-repo-count", count(profile?.public_repos));
@@ -1402,7 +1498,8 @@ async function refreshGitHub(force = false) {
   if (status) status.textContent = "Syncing public GitHub data…";
   const snapshot = await githubProvider.sync({ force });
   renderGitHub(snapshot);
-  if (status) status.textContent = snapshot.error ? `${snapshot.error}${snapshot.data ? " Showing last successful sync." : " No cached data is available."}` : snapshot.cached ? "Showing recently synced public data." : "Public GitHub data synced.";
+  if (status) status.textContent = providerStatusMessage("GitHub", snapshot);
+  renderCareer();
   if (button) button.disabled = false;
 }
 
@@ -1434,7 +1531,8 @@ async function refreshLeetCode(force = false) {
   if (status) status.textContent = "Syncing public LeetCode data…";
   const snapshot = await leetcodeProvider.sync({ force });
   renderLeetCode(snapshot);
-  if (status) status.textContent = snapshot.error ? `${snapshot.error}${snapshot.data ? " Showing last successful sync." : " No cached data is available."}` : snapshot.cached ? "Showing recently synced public data." : "Public LeetCode data synced.";
+  if (status) status.textContent = providerStatusMessage("LeetCode", snapshot);
+  renderCareer();
   if (button) button.disabled = false;
 }
 
@@ -1497,7 +1595,8 @@ async function refreshCodeforces(force = false) {
   if (status) status.textContent = "Syncing public Codeforces data…";
   const snapshot = await codeforcesProvider.sync({ force });
   renderCodeforces(snapshot);
-  if (status) status.textContent = snapshot.error ? `${snapshot.error}${snapshot.data ? " Showing last successful sync." : " No cached data is available."}` : snapshot.cached ? "Showing recently synced public data." : "Public Codeforces data synced.";
+  if (status) status.textContent = providerStatusMessage("Codeforces", snapshot);
+  renderCareer();
   if (button) button.disabled = false;
 }
 
@@ -1616,7 +1715,7 @@ globalThis.Semester4Journal = {
   restoreDailyForm,
   saveDailyRecord
   ,addEvent, updateEvent, deleteEvent, getEventHistory, getEventStatistics,
-  createPublicProvider, describeGitHubEvent, githubCacheKey: GITHUB_CACHE_KEY
+  createPublicProvider, describeGitHubEvent, collectGitHubPullRequests, summarizeGitHubActivity, createPlatformEvidence, attachPlatformEvidence, providerStatusMessage, githubCacheKey: GITHUB_CACHE_KEY
   ,createCachedProvider, createLeetCodeProvider, normalizeLeetCodeResponse,
   leetcodeCacheKey: LEETCODE_CACHE_KEY,
   createCodeforcesProvider, normalizeCodeforcesData, requestCodeforcesJsonp, codeforcesCacheKey: CODEFORCES_CACHE_KEY,
@@ -1643,6 +1742,7 @@ function initializeApp() {
     refreshGitHub(false);
     document.getElementById("github-refresh")?.addEventListener("click", () => refreshGitHub(true));
   }
+  document.addEventListener?.("click", handlePlatformReview);
   if (document.getElementById("leetcode-total-solved")) {
     const cached = leetcodeProvider.readCache();
     if (cached) renderLeetCode(cached);
@@ -1666,6 +1766,7 @@ function initializeApp() {
     document.querySelectorAll(".career-form").forEach((form) => form.addEventListener("submit", handleCareerForm));
     document.querySelectorAll(".career-cancel").forEach((button) => button.addEventListener("click", () => { const form = button.closest("form"); form.reset(); delete form.dataset.editId; button.hidden = true; const submit = form.querySelector("button[type='submit']"); if (submit) submit.textContent = `SAVE ${form.dataset.collection.replace(/([A-Z])/g, " $1").toUpperCase()}`; }));
     document.addEventListener("click", handleCareerListAction);
+    document.getElementById("platform-evidence-skill")?.addEventListener("change", () => { const status = document.getElementById("platform-evidence-status"); if (status) status.textContent = ""; });
     ["skills-category-filter", "projects-category-filter", "projects-status-filter"].forEach((id) => document.getElementById(id)?.addEventListener("change", renderCareer));
     ["applications-status-filter", "applications-sort"].forEach((id) => document.getElementById(id)?.addEventListener("change", renderCareer));
     document.getElementById("backup-export")?.addEventListener("click", exportBackupFile);
