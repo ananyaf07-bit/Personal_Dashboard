@@ -14,7 +14,7 @@
   <header class="site-header">
     <a class="wordmark" href="#home" aria-label="Semester 04, home">S<span>04</span></a>
     <nav aria-label="Main navigation">
-      <a href="#mission">Mission</a><a href="#command">Command</a><a href="#github">GitHub</a><a href="#leetcode">LeetCode</a><a href="#run">The Run</a><a href="#find">Find Me</a>
+      <a href="#mission">Mission</a><a href="#command">Command</a><a href="#github">GitHub</a><a href="#leetcode">LeetCode</a><a href="#codeforces">Codeforces</a><a href="#run">The Run</a><a href="#find">Find Me</a>
     </nav>
     <span class="header-note">A FIELD JOURNAL · 2026—27</span>
   </header>
@@ -35,7 +35,7 @@
         <blockquote id="daily-quote">“The secret of getting ahead is getting started.”</blockquote>
         <p id="quote-author">— Mark Twain</p>
       </aside>
-      <span class="hero-index" aria-hidden="true">01 / 07</span>
+      <span class="hero-index" aria-hidden="true">01 / 08</span>
     </section>
 
     <section class="mission section-pad" id="mission" aria-labelledby="mission-title">
@@ -117,8 +117,16 @@
       <p class="leetcode-source-note">Public LeetCode GraphQL data via the community CORS relay <a href="https://cors.dev/guides/leetcode-api" target="_blank" rel="noopener noreferrer">cors.dev</a>. No credentials are sent. This undocumented endpoint and relay may change or become unavailable. Recent submissions are omitted because the public query may not respect LeetCode's submission-history visibility setting.</p>
     </section>
 
+    <section class="codeforces section-pad" id="codeforces" aria-labelledby="codeforces-title">
+      <div class="section-kicker"><span>06 — CODEFORCES ACTIVITY</span><span>OFFICIAL PUBLIC API · READ ONLY</span></div>
+      <div class="github-heading"><div><p class="eyebrow">Practice, measured separately</p><h2 id="codeforces-title">CODEFORCES<br><em>ACTIVITY.</em></h2></div><div class="github-controls"><button id="codeforces-refresh" class="github-refresh" type="button">REFRESH ↻</button><p id="codeforces-sync-status" role="status" aria-live="polite">Loading public Codeforces data…</p></div></div>
+      <div class="github-profile codeforces-profile"><a id="codeforces-profile-link" href="https://codeforces.com/profile/ananyaf07" target="_blank" rel="noopener noreferrer">@ananyaf07 ↗</a><span>Current rating <strong id="codeforces-rating">—</strong></span><span>Maximum rating <strong id="codeforces-max-rating">—</strong></span><span>Current rank <strong id="codeforces-rank">—</strong></span><span>Maximum rank <strong id="codeforces-max-rank">—</strong></span><span>Rated contests <strong id="codeforces-contest-count">—</strong></span><span>Unique solved <strong id="codeforces-solved-count">—</strong></span><span id="codeforces-refreshed">Not synced yet</span></div>
+      <p class="codeforces-data-note">Solved count and recent solves are calculated from the latest 1,000 submissions only. Older submissions may be outside this window; repeated accepted submissions count once per problem. Manual contest totals are not changed.</p>
+      <div class="codeforces-columns"><section aria-labelledby="codeforces-contests-title"><div class="analytics-panel-heading"><div><p class="eyebrow">RATED CONTESTS</p><h3 id="codeforces-contests-title">Contest history</h3></div></div><div id="codeforces-contests" class="github-list"><p class="github-empty">Contest history will appear here.</p></div></section><section aria-labelledby="codeforces-problems-title"><div class="analytics-panel-heading"><div><p class="eyebrow">RECENT UNIQUE ACCEPTED PROBLEMS</p><h3 id="codeforces-problems-title">Problem activity</h3></div></div><div id="codeforces-problems" class="github-list"><p class="github-empty">Recent accepted problems will appear here.</p></div></section></div>
+    </section>
+
     <section class="run section-pad" id="run" aria-labelledby="run-title">
-      <div class="section-kicker"><span>06 — THE RUN</span><span>OFF THE SCREEN, INTO THE ROOM</span></div>
+      <div class="section-kicker"><span>07 — THE RUN</span><span>OFF THE SCREEN, INTO THE ROOM</span></div>
       <div class="run-heading"><p class="eyebrow">Good work happens together</p><h2 id="run-title">GET OUT<br><em>THERE.</em></h2><p class="run-deck">Hackathons, meetups, late-night ideas, and conversations that keep going after the event ends.</p></div>
       <div class="run-metrics" aria-label="Event analytics"><article><strong id="run-total">0</strong><span>Total events</span></article><article><strong id="run-attended">0</strong><span>Attended</span></article><article><strong id="run-upcoming">0</strong><span>Upcoming</span></article><article><strong id="run-hackathons">0</strong><span>Hackathons</span></article><article><strong id="run-projects">0</strong><span>Projects</span></article><article><strong id="run-wins">0</strong><span>Wins / recognition</span></article></div>
       <div class="event-layout"><div class="event-list-wrap"><div class="event-list-head"><h3>THE FIELD NOTES</h3><span>UPCOMING / PAST · START DATE</span></div><div class="event-filters"><label>Category<select id="filter-category"><option value="">All categories</option><option>Hackathon</option><option>Ideathon</option><option>GDG</option><option>Meetup</option><option>Workshop</option><option>Conference</option><option>Other</option></select></label><label>Status<select id="filter-status"><option value="">All statuses</option><option>Interested</option><option>Registered</option><option>Participated</option><option>Not Attended</option></select></label><label>Sort<select id="filter-sort"><option value="asc">Date: soonest</option><option value="desc">Date: latest</option></select></label></div><div id="event-list" class="event-list"><p class="empty-events">Your next good story starts here.<br>Add an event to keep a note of it.</p></div></div>
@@ -132,7 +140,7 @@
     </section>
 
     <footer class="find section-pad" id="find" aria-labelledby="find-title">
-      <div class="section-kicker"><span>07 — FIND ME</span><span>OPEN TABS, OPEN DOORS</span></div>
+      <div class="section-kicker"><span>08 — FIND ME</span><span>OPEN TABS, OPEN DOORS</span></div>
       <p class="eyebrow">The work is better out in the world</p><h2 id="find-title">FIND ME<br>WHERE I <em>BUILD.</em></h2>
       <p class="find-copy">Come say hello, compare notes, or build something together.</p>
       <nav class="social-links" id="social-links" aria-label="Developer and social profiles"></nav>

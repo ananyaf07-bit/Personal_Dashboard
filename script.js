@@ -15,6 +15,11 @@ const GITHUB_API_BASE = "https://api.github.com";
 const LEETCODE_CACHE_KEY = "semester4LeetCode.public.v1";
 const LEETCODE_USERNAME = "ananyaf07";
 const LEETCODE_GRAPHQL_URL = "https://proxy.cors.dev/https://leetcode.com/graphql";
+const CODEFORCES_CACHE_KEY = "semester4Codeforces.public.v1";
+const CODEFORCES_USERNAME = "ananyaf07";
+const CODEFORCES_API_BASE = "https://codeforces.com/api";
+const CODEFORCES_SUBMISSION_WINDOW = 1000;
+let codeforcesJsonpSequence = 0;
 
 // Original field notes: deterministic by local calendar date, with no network request.
 const QUOTES = [
@@ -586,6 +591,116 @@ function createLeetCodeProvider({ username = LEETCODE_USERNAME, storage = global
 }
 const leetcodeProvider = createLeetCodeProvider();
 
+function normalizeCodeforcesData(user, ratingHistory, submissions, username = CODEFORCES_USERNAME) {
+  const rating = nullableNumber(user?.rating);
+  const isRated = rating !== null && rating > 0;
+  const history = Array.isArray(ratingHistory) ? ratingHistory.map((contest) => {
+    const oldRating = nullableNumber(contest?.oldRating);
+    const newRating = nullableNumber(contest?.newRating);
+    return {
+      contestId: nullableNumber(contest?.contestId),
+      name: contest?.contestName || "Contest name unavailable",
+      date: nullableNumber(contest?.ratingUpdateTimeSeconds),
+      rank: nullableNumber(contest?.rank),
+      oldRating,
+      newRating,
+      change: oldRating !== null && newRating !== null ? newRating - oldRating : null
+    };
+  }) : [];
+  const unique = new Map();
+  const attempts = Array.isArray(submissions) ? submissions : [];
+  for (const submission of attempts) {
+    if (submission?.verdict !== "OK" || !submission.problem) continue;
+    const problem = submission.problem;
+    const index = typeof problem.index === "string" ? problem.index : null;
+    const contestId = nullableNumber(submission.contestId ?? problem.contestId);
+    const problemsetName = problem.problemsetName || null;
+    const identity = contestId !== null && index ? `${contestId}:${index}` : problemsetName && index ? `${problemsetName}:${index}` : problem.name ? `name:${problem.name}` : null;
+    if (!identity || unique.has(identity)) continue;
+    unique.set(identity, {
+      identity,
+      name: problem.name || "Problem name unavailable",
+      index,
+      contestId,
+      problemsetName,
+      rating: nullableNumber(problem.rating),
+      tags: Array.isArray(problem.tags) ? problem.tags.filter((tag) => typeof tag === "string") : [],
+      solvedAt: nullableNumber(submission.creationTimeSeconds)
+    });
+  }
+  return {
+    username: user?.handle || username,
+    profileUrl: `https://codeforces.com/profile/${encodeURIComponent(user?.handle || username)}`,
+    profile: {
+      rating: isRated ? rating : null,
+      maxRating: nullableNumber(user?.maxRating) > 0 ? nullableNumber(user.maxRating) : null,
+      rank: isRated ? user?.rank || null : null,
+      maxRank: user?.maxRank || null,
+      isRated
+    },
+    contests: history,
+    ratedContestCount: history.length,
+    submissionWindow: attempts.length,
+    uniqueSolved: unique.size,
+    recentSolved: Array.from(unique.values()).slice(0, 10)
+  };
+}
+
+function requestCodeforcesJsonp(url, documentRef = globalThis.document) {
+  return new Promise((resolve, reject) => {
+    if (!documentRef?.createElement || !documentRef.head) { reject(new Error("Codeforces JSONP requires a browser document.")); return; }
+    const callbackName = `cf_jsonp_${Date.now()}_${++codeforcesJsonpSequence}`;
+    const script = documentRef.createElement("script");
+    let timeoutId;
+    const cleanup = () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      delete globalThis[callbackName];
+      script.onerror = null;
+      script.remove?.();
+    };
+    globalThis[callbackName] = (payload) => { cleanup(); resolve(payload); };
+    script.async = true;
+    script.onerror = () => { cleanup(); reject(new Error("Could not reach the Codeforces API.")); };
+    timeoutId = setTimeout(() => { cleanup(); reject(new Error("Codeforces API request timed out.")); }, 15000);
+    script.src = `${url}&jsonp=${encodeURIComponent(callbackName)}`;
+    documentRef.head.append(script);
+  });
+}
+
+function createCodeforcesProvider({ username = CODEFORCES_USERNAME, storage = globalThis.localStorage, requestImpl = requestCodeforcesJsonp, now = () => new Date().toISOString(), nowMs = () => Date.now(), waitImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)) } = {}) {
+  let lastRequestAt = null;
+  const cache = createCachedProvider({ providerName: "Codeforces", cacheKey: CODEFORCES_CACHE_KEY, storage, now, ttlMs: 30 * 60 * 1000, load: async () => {
+    if (typeof requestImpl !== "function") throw new Error("Codeforces data is unavailable in this environment.");
+    const request = async (method, params) => {
+      if (lastRequestAt !== null) {
+        const pause = 2100 - (nowMs() - lastRequestAt);
+        if (pause > 0) await waitImpl(pause);
+      }
+      lastRequestAt = nowMs();
+      const query = new URLSearchParams(params).toString();
+      let payload;
+      try { payload = await requestImpl(`${CODEFORCES_API_BASE}/${method}?${query}`, method, params); }
+      catch (error) { throw new Error(error?.message || "Could not reach Codeforces."); }
+      if (payload?.status === "FAILED") {
+        const error = new Error(payload.comment || `Codeforces ${method} returned an API error.`);
+        if (/call limit exceeded|rate.?limit|too many requests/i.test(error.message)) error.code = "rate_limit";
+        throw error;
+      }
+      if (payload?.status !== "OK" || !Object.prototype.hasOwnProperty.call(payload, "result")) throw new Error(`Codeforces ${method} returned an invalid API response.`);
+      return payload.result;
+    };
+    const users = await request("user.info", { handles: username });
+    if (!Array.isArray(users) || !users[0]?.handle) throw new Error("Codeforces user was not found.");
+    const ratingHistory = await request("user.rating", { handle: username });
+    const submissions = await request("user.status", { handle: username, from: "1", count: String(CODEFORCES_SUBMISSION_WINDOW) });
+    if (!Array.isArray(ratingHistory) || !Array.isArray(submissions)) throw new Error("Codeforces returned an invalid history response.");
+    return normalizeCodeforcesData(users[0], ratingHistory, submissions, username);
+  } });
+  return cache;
+}
+
+const codeforcesProvider = createCodeforcesProvider();
+
 // ----- UI rendering -----
 function setText(id, value) {
   const element = document.getElementById(id);
@@ -927,6 +1042,69 @@ async function refreshLeetCode(force = false) {
   if (button) button.disabled = false;
 }
 
+function formatCodeforcesDate(seconds) {
+  const value = Number(seconds);
+  return Number.isFinite(value) && value > 0 ? new Date(value * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "Date unavailable";
+}
+function renderCodeforces(snapshot) {
+  if (!snapshot?.data) return;
+  const data = snapshot.data;
+  const profile = data.profile || {};
+  const display = (value) => value === null || value === undefined || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString();
+  const link = document.getElementById("codeforces-profile-link");
+  if (link) { link.href = data.profileUrl || `https://codeforces.com/profile/${encodeURIComponent(data.username || CODEFORCES_USERNAME)}`; link.textContent = `@${data.username || CODEFORCES_USERNAME} ↗`; }
+  setText("codeforces-rating", profile.isRated ? display(profile.rating) : "Unrated");
+  setText("codeforces-max-rating", display(profile.maxRating));
+  setText("codeforces-rank", profile.isRated ? profile.rank || "—" : "Unrated");
+  setText("codeforces-max-rank", profile.maxRank || "—");
+  setText("codeforces-contest-count", display(data.ratedContestCount));
+  setText("codeforces-solved-count", display(data.uniqueSolved));
+
+  const contestsContainer = document.getElementById("codeforces-contests");
+  if (contestsContainer) {
+    contestsContainer.replaceChildren();
+    const contests = Array.isArray(data.contests) ? [...data.contests].reverse() : [];
+    if (!contests.length) appendText(contestsContainer, "p", "github-empty", "No rated contest history found.");
+    contests.forEach((contest) => {
+      const row = document.createElement("article"); row.className = "codeforces-row";
+      const title = document.createElement(contest.contestId ? "a" : "h4");
+      if (contest.contestId) { title.href = `https://codeforces.com/contest/${encodeURIComponent(contest.contestId)}`; title.target = "_blank"; title.rel = "noopener noreferrer"; }
+      title.textContent = contest.name || "Contest name unavailable"; row.append(title);
+      const change = contest.change === null ? "Rating change unavailable" : `${contest.change > 0 ? "+" : ""}${contest.change}`;
+      appendText(row, "span", "github-meta", `${formatCodeforcesDate(contest.date)} · Rank ${display(contest.rank)} · ${display(contest.oldRating)} → ${display(contest.newRating)} · ${change}`);
+      contestsContainer.append(row);
+    });
+  }
+  const problemsContainer = document.getElementById("codeforces-problems");
+  if (problemsContainer) {
+    problemsContainer.replaceChildren();
+    const problems = Array.isArray(data.recentSolved) ? data.recentSolved : [];
+    if (!problems.length) appendText(problemsContainer, "p", "github-empty", "No accepted problems in the available submission window.");
+    problems.forEach((problem) => {
+      const row = document.createElement("article"); row.className = "codeforces-row";
+      const label = `${problem.index ? `${problem.index} · ` : ""}${problem.name || "Problem name unavailable"}`;
+      if (problem.contestId && problem.index) {
+        const item = document.createElement("a"); item.href = `https://codeforces.com/${problem.problemsetName ? `problemset/problem/${encodeURIComponent(problem.contestId)}` : `contest/${encodeURIComponent(problem.contestId)}/problem`}/${encodeURIComponent(problem.index)}`; item.target = "_blank"; item.rel = "noopener noreferrer"; item.textContent = label; row.append(item);
+      } else appendText(row, "h4", "", label);
+      const tags = Array.isArray(problem.tags) && problem.tags.length ? problem.tags.join(", ") : "Tags unavailable";
+      const rating = problem.rating === null || problem.rating === undefined ? "Rating unavailable" : `Rating ${problem.rating}`;
+      appendText(row, "span", "github-meta", `${formatCodeforcesDate(problem.solvedAt)} · ${rating} · ${tags}`);
+      problemsContainer.append(row);
+    });
+  }
+  setText("codeforces-refreshed", snapshot.fetchedAt ? `LAST REFRESHED · ${new Date(snapshot.fetchedAt).toLocaleString()}` : "Not synced yet");
+}
+async function refreshCodeforces(force = false) {
+  const status = document.getElementById("codeforces-sync-status");
+  const button = document.getElementById("codeforces-refresh");
+  if (button) button.disabled = true;
+  if (status) status.textContent = "Syncing public Codeforces data…";
+  const snapshot = await codeforcesProvider.sync({ force });
+  renderCodeforces(snapshot);
+  if (status) status.textContent = snapshot.error ? `${snapshot.error}${snapshot.data ? " Showing last successful sync." : " No cached data is available."}` : snapshot.cached ? "Showing recently synced public data." : "Public Codeforces data synced.";
+  if (button) button.disabled = false;
+}
+
 // ----- Form actions -----
 function readDailyForm(form) {
   const checkins = Object.fromEntries(CHECKIN_FIELDS.map((name) => [
@@ -993,7 +1171,8 @@ globalThis.Semester4Journal = {
   ,addEvent, updateEvent, deleteEvent, getEventHistory, getEventStatistics,
   createPublicProvider, describeGitHubEvent, githubCacheKey: GITHUB_CACHE_KEY
   ,createCachedProvider, createLeetCodeProvider, normalizeLeetCodeResponse,
-  leetcodeCacheKey: LEETCODE_CACHE_KEY
+  leetcodeCacheKey: LEETCODE_CACHE_KEY,
+  createCodeforcesProvider, normalizeCodeforcesData, requestCodeforcesJsonp, codeforcesCacheKey: CODEFORCES_CACHE_KEY
 };
 
 // ----- Start the page -----
@@ -1016,6 +1195,12 @@ function initializeApp() {
     if (cached) renderLeetCode(cached);
     refreshLeetCode(false);
     document.getElementById("leetcode-refresh")?.addEventListener("click", () => refreshLeetCode(true));
+  }
+  if (document.getElementById("codeforces-solved-count")) {
+    const cached = codeforcesProvider.readCache();
+    if (cached) renderCodeforces(cached);
+    refreshCodeforces(false);
+    document.getElementById("codeforces-refresh")?.addEventListener("click", () => refreshCodeforces(true));
   }
   document.getElementById("daily-form")?.addEventListener("submit", handleDailySave);
   document.getElementById("event-form")?.addEventListener("submit", handleEventSave);

@@ -24,11 +24,13 @@ function createHarness(existingStorage = new Map()) {
     Number,
     RegExp,
     Error,
-    URLSearchParams
+    URLSearchParams,
+    setTimeout,
+    clearTimeout
   };
   vm.createContext(context);
   vm.runInContext(appSource, context, { filename: "script.js" });
-  return { api: context.Semester4Journal, storage };
+  return { api: context.Semester4Journal, storage, context };
 }
 
 function entry({ dsa = 0, openSource = 0, codeforces = 0, codechef = 0, events = 0, checkins = {}, reflection = {} } = {}) {
@@ -227,7 +229,7 @@ function providerHarness(fetchImpl, seed = new Map()) {
   return { api, storage, provider: api.createPublicProvider({ username: "ananyaf07-bit", storage: {
     getItem(key) { return storage.has(key) ? storage.get(key) : null; },
     setItem(key, value) { storage.set(key, String(value)); }
-  }, fetchImpl, now: () => "2026-12-13T00:00:00.000Z" }) };
+  }, fetchImpl, now: () => new Date().toISOString() }) };
 }
 function successfulFetch(calls = []) {
   return async (url, options) => {
@@ -476,4 +478,208 @@ test("LeetCode integration preserves daily, event, GitHub cache and legacy data"
   assert.equal(storage.get("semester4Data"), beforeLegacy);
   assert.deepEqual({ ...api.getStatistics("2026-12-25").totals }, beforeTotals);
   assert.equal(api.getStateSnapshot().events[0].name, beforeEvents);
+});
+
+const cfUserRated = { handle: "ananyaf07", rating: 1900, maxRating: 2100, rank: "expert", maxRank: "candidate master" };
+const cfRatingHistory = [
+  { contestId: 100, contestName: "Codeforces Round #100", rank: 400, oldRating: 1800, newRating: 1850, ratingUpdateTimeSeconds: 1790000000 },
+  { contestId: 101, contestName: "Codeforces Round #101", rank: 120, oldRating: 1850, newRating: 1900, ratingUpdateTimeSeconds: 1791000000 }
+];
+const cfSubmissions = [
+  { id: 5, verdict: "OK", creationTimeSeconds: 1792000000, contestId: 101, problem: { contestId: 101, index: "A", name: "New Problem", rating: 800, tags: ["implementation"] } },
+  { id: 4, verdict: "WRONG_ANSWER", creationTimeSeconds: 1791990000, contestId: 101, problem: { contestId: 101, index: "A", name: "New Problem", rating: 800, tags: ["implementation"] } },
+  { id: 3, verdict: "OK", creationTimeSeconds: 1790000000, contestId: 100, problem: { contestId: 100, index: "B", name: "Another Problem", tags: ["math", "greedy"] } },
+  { id: 2, verdict: "OK", creationTimeSeconds: 1789990000, contestId: 100, problem: { contestId: 100, index: "B", name: "Another Problem" } }
+];
+function cfPayload(result, status = "OK", comment = undefined) {
+  return { status, ...(comment ? { comment } : {}), ...(status === "OK" ? { result } : {}) };
+}
+function codeforcesHarness(fetchImpl, seed = new Map()) {
+  const { api, storage } = createHarness(seed);
+  let fakeNow = 0;
+  const waits = [];
+  const provider = api.createCodeforcesProvider({ username: "ananyaf07", storage: {
+    getItem(key) { return storage.has(key) ? storage.get(key) : null; },
+    setItem(key, value) { storage.set(key, String(value)); }
+  }, requestImpl: fetchImpl, now: () => new Date().toISOString(), nowMs: () => fakeNow,
+  waitImpl: async (ms) => { waits.push(ms); fakeNow += ms; } });
+  return { api, storage, provider, waits };
+}
+function successfulCodeforcesFetch(calls = [], { user = cfUserRated, ratings = cfRatingHistory, submissions = cfSubmissions } = {}) {
+  return async (url) => {
+    calls.push(url);
+    const endpoint = new URL(url);
+    if (endpoint.pathname.endsWith("/user.info")) return cfPayload([user]);
+    if (endpoint.pathname.endsWith("/user.rating")) return cfPayload(ratings);
+    if (endpoint.pathname.endsWith("/user.status")) return cfPayload(submissions);
+    return cfPayload(undefined, "FAILED", "Unknown method");
+  };
+}
+
+test("Codeforces uses official endpoints and correct public API parameters", async () => {
+  const calls = [];
+  const { provider, waits } = codeforcesHarness(successfulCodeforcesFetch(calls));
+  const result = await provider.sync();
+  assert.equal(result.data.username, "ananyaf07");
+  assert.equal(result.data.profile.rating, 1900);
+  assert.equal(result.data.ratedContestCount, 2);
+  assert.equal(calls.length, 3);
+  assert.equal(new URL(calls[0]).pathname, "/api/user.info");
+  assert.equal(new URL(calls[0]).searchParams.get("handles"), "ananyaf07");
+  assert.equal(new URL(calls[1]).pathname, "/api/user.rating");
+  assert.equal(new URL(calls[1]).searchParams.get("handle"), "ananyaf07");
+  assert.equal(new URL(calls[2]).pathname, "/api/user.status");
+  assert.equal(new URL(calls[2]).searchParams.get("from"), "1");
+  assert.equal(new URL(calls[2]).searchParams.get("count"), "1000");
+  assert.deepEqual(Array.from(waits), [2100, 2100]);
+});
+
+test("Codeforces rated profile displays current and maximum rank and rating", async () => {
+  const { provider } = codeforcesHarness(successfulCodeforcesFetch([], { user: cfUserRated }));
+  const profile = (await provider.sync()).data.profile;
+  assert.equal(profile.isRated, true);
+  assert.equal(profile.rating, 1900);
+  assert.equal(profile.maxRating, 2100);
+  assert.equal(profile.rank, "expert");
+  assert.equal(profile.maxRank, "candidate master");
+});
+
+test("Codeforces unrated profile does not show rating zero", async () => {
+  const user = { handle: "ananyaf07", maxRating: 0 };
+  const { provider } = codeforcesHarness(successfulCodeforcesFetch([], { user, ratings: [] }));
+  const result = await provider.sync();
+  assert.equal(result.data.profile.isRated, false);
+  assert.equal(result.data.profile.rating, null);
+  assert.equal(result.data.profile.rank, null);
+  assert.equal(result.data.ratedContestCount, 0);
+});
+
+test("Codeforces contest history includes contest date, rank and rating change", async () => {
+  const { provider } = codeforcesHarness(successfulCodeforcesFetch());
+  const history = (await provider.sync()).data.contests;
+  assert.equal(history[0].name, "Codeforces Round #100");
+  assert.equal(history[0].date, 1790000000);
+  assert.equal(history[0].rank, 400);
+  assert.equal(history[0].oldRating, 1800);
+  assert.equal(history[0].newRating, 1850);
+  assert.equal(history[0].change, 50);
+});
+
+test("Codeforces empty contest history is valid", async () => {
+  const { provider } = codeforcesHarness(successfulCodeforcesFetch([], { ratings: [] }));
+  const result = await provider.sync();
+  assert.deepEqual(Array.from(result.data.contests), []);
+  assert.equal(result.data.ratedContestCount, 0);
+});
+
+test("Codeforces counts unique accepted problems once in the submission sample", async () => {
+  const { provider } = codeforcesHarness(successfulCodeforcesFetch());
+  const data = (await provider.sync()).data;
+  assert.equal(data.submissionWindow, 4);
+  assert.equal(data.uniqueSolved, 2);
+  assert.equal(data.recentSolved.length, 2);
+  assert.equal(data.recentSolved[0].index, "A");
+  assert.equal(data.recentSolved[0].rating, 800);
+  assert.deepEqual(Array.from(data.recentSolved[0].tags), ["implementation"]);
+});
+
+test("Codeforces missing rating and problem metadata remains unavailable", async () => {
+  const user = { handle: "ananyaf07" };
+  const submissions = [{ verdict: "OK", problem: { name: "Untitled metadata" } }];
+  const { provider } = codeforcesHarness(successfulCodeforcesFetch([], { user, ratings: [], submissions }));
+  const data = (await provider.sync()).data;
+  assert.equal(data.profile.rating, null);
+  assert.equal(data.profile.maxRating, null);
+  assert.equal(data.recentSolved[0].index, null);
+  assert.equal(data.recentSolved[0].rating, null);
+  assert.deepEqual(Array.from(data.recentSolved[0].tags), []);
+});
+
+test("Codeforces network errors preserve and display cached data", async () => {
+  const first = codeforcesHarness(successfulCodeforcesFetch());
+  await first.provider.sync();
+  const before = first.storage.get(first.api.codeforcesCacheKey);
+  const second = codeforcesHarness(async () => { throw new Error("network offline"); }, first.storage);
+  const result = await second.provider.sync({ force: true });
+  assert.equal(result.cached, true);
+  assert.equal(result.data.uniqueSolved, 2);
+  assert.match(result.error, /network offline/i);
+  assert.equal(first.storage.get(first.api.codeforcesCacheKey), before);
+});
+
+test("Codeforces API failure is reported and leaves successful cache untouched", async () => {
+  const first = codeforcesHarness(successfulCodeforcesFetch());
+  await first.provider.sync();
+  const before = first.storage.get(first.api.codeforcesCacheKey);
+  const second = codeforcesHarness(async (url) => new URL(url).pathname.endsWith("/user.info")
+    ? cfPayload([cfUserRated])
+    : cfPayload(undefined, "FAILED", "Handle not found"), first.storage);
+  const result = await second.provider.sync({ force: true });
+  assert.equal(result.cached, true);
+  assert.match(result.error, /Handle not found/);
+  assert.equal(first.storage.get(first.api.codeforcesCacheKey), before);
+});
+
+test("Codeforces API call-limit response is surfaced as rate limited", async () => {
+  const { provider } = codeforcesHarness(async () => cfPayload(undefined, "FAILED", "Call limit exceeded"));
+  const result = await provider.sync();
+  assert.equal(result.rateLimited, true);
+  assert.match(result.error, /rate-limited/i);
+});
+
+test("Manual Codeforces refresh bypasses the successful cache", async () => {
+  let calls = 0;
+  const { provider } = codeforcesHarness(async (url) => { calls++; return successfulCodeforcesFetch()(url); });
+  await provider.sync();
+  assert.equal(calls, 3);
+  await provider.sync();
+  assert.equal(calls, 3);
+  await provider.sync({ force: true });
+  assert.equal(calls, 6);
+});
+
+test("Codeforces integration preserves manual, legacy, GitHub and LeetCode data", async () => {
+  const seed = new Map([
+    ["semester4GitHub.public.v1", JSON.stringify({ data: { profile: { login: "kept" } } })],
+    ["semester4LeetCode.public.v1", JSON.stringify({ data: { username: "kept" } })],
+    ["semester4Data", JSON.stringify({ dsa: 9, openSource: 3, codeforces: 7, codechef: 2, events: 4 })]
+  ]);
+  const { api, storage, provider } = codeforcesHarness(successfulCodeforcesFetch(), seed);
+  api.saveDailyRecord("2026-12-25", entry({ dsa: 8, codeforces: 3, events: 1 }));
+  api.addEvent({ name: "Kept field note", category: "Meetup", status: "Registered", startDate: "2026-12-30" });
+  const beforeJournal = storage.get("semester4Journal.v1");
+  const beforeLegacy = storage.get("semester4Data");
+  const beforeGitHub = storage.get("semester4GitHub.public.v1");
+  const beforeLeetCode = storage.get("semester4LeetCode.public.v1");
+  const beforeTotals = { ...api.getStatistics("2026-12-25").totals };
+  const beforeEvent = api.getStateSnapshot().events[0].name;
+  await provider.sync();
+  assert.equal(storage.has(api.codeforcesCacheKey), true);
+  assert.equal(storage.get("semester4Journal.v1"), beforeJournal);
+  assert.equal(storage.get("semester4Data"), beforeLegacy);
+  assert.equal(storage.get("semester4GitHub.public.v1"), beforeGitHub);
+  assert.equal(storage.get("semester4LeetCode.public.v1"), beforeLeetCode);
+  assert.deepEqual({ ...api.getStatistics("2026-12-25").totals }, beforeTotals);
+  assert.equal(api.getStateSnapshot().events[0].name, beforeEvent);
+});
+
+test("Codeforces browser transport uses the official JSONP callback and cleans it up", async () => {
+  const { api, context } = createHarness();
+  let appendedScript;
+  const documentRef = {
+    createElement(tag) { assert.equal(tag, "script"); return { remove() { this.removed = true; } }; },
+    head: { append(script) {
+      appendedScript = script;
+      const callback = new URL(script.src).searchParams.get("jsonp");
+      assert.match(callback, /^cf_jsonp_/);
+      assert.equal(script.async, true);
+      context[callback]({ status: "OK", result: [] });
+    } }
+  };
+  const payload = await api.requestCodeforcesJsonp("https://codeforces.com/api/user.rating?handle=ananyaf07", documentRef);
+  assert.equal(payload.status, "OK");
+  assert.deepEqual(Array.from(payload.result), []);
+  const callback = new URL(appendedScript.src).searchParams.get("jsonp");
+  assert.equal(context[callback], undefined);
+  assert.equal(appendedScript.removed, true);
 });

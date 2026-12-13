@@ -928,6 +928,16 @@ input::placeholder,textarea::placeholder {
 .leetcode .leetcode-profile { gap:12px 24px; }
 .leetcode-source-note { margin:18px 0 0; max-width:850px; color:var(--text-secondary); font:10px/1.7 var(--mono); }
 .leetcode-source-note a { color:var(--accent); }
+.codeforces { border-top:1px solid var(--border-subtle); }
+.codeforces-profile { gap:12px 24px; }
+.codeforces-data-note { margin:18px 0 0; max-width:900px; color:var(--text-secondary); font:10px/1.7 var(--mono); }
+.codeforces-columns { display:grid; grid-template-columns:1fr 1fr; gap:clamp(30px,6vw,90px); padding-top:48px; }
+.codeforces-columns h3 { font:500 25px var(--serif); margin:0; }
+.codeforces-columns .github-list { border-top:1px solid var(--border); margin-top:20px; }
+.codeforces-row { border-bottom:1px solid var(--border); padding:17px 0; }
+.codeforces-row h4,.codeforces-row>a { display:block; margin:0 0 6px; font-size:13px; font-weight:500; text-decoration:none; color:var(--text-primary); }
+.codeforces-row>a:hover { color:var(--accent); }
+.codeforces-row .github-meta { display:block; }
 .find {
   padding-top:100px;
   padding-bottom:28px
@@ -1025,6 +1035,7 @@ input::placeholder,textarea::placeholder {
 
 @media(max-width:850px) {
   .github-columns { gap:30px; }
+  .codeforces-columns { gap:30px; }
   .analytics-grid {
     gap:32px 28px
   }
@@ -1086,6 +1097,7 @@ input::placeholder,textarea::placeholder {
   .github-profile { gap:12px 18px; }
   #github-refreshed { margin-left:0; width:100%; }
   .github-columns { grid-template-columns:1fr; gap:36px; }
+  .codeforces-columns { grid-template-columns:1fr; gap:36px; }
   .analytics-grid {
     grid-template-columns:1fr;
     gap:30px;
@@ -1129,8 +1141,13 @@ input::placeholder,textarea::placeholder {
     height:58px
   }
   .site-header nav {
-    gap:7px
+    gap:6px;
+    max-width:calc(100vw - 62px);
+    overflow-x:auto;
+    white-space:nowrap;
+    scrollbar-width:none
   }
+  .site-header nav::-webkit-scrollbar { display:none; }
   .site-header nav a {
     font-size:8px;
     letter-spacing:.04em
