@@ -41,3 +41,28 @@ Career metrics are derived from saved records and do not combine unrelated measu
 CodeChef does not document a general public statistics API. The public profile at `https://www.codechef.com/users/amaze_card_53` is linked in the dashboard, but profile-page scraping is not treated as a stable integration and no third-party relay is used. CodeChef's [FAQ](https://www.codechef.com/faq/) describes a user profile as public; this does not provide an API contract. The dashboard therefore marks all statistics as manually maintained, shows the current rating as **Unrated** until entered, and reports contest history as unavailable until manually added.
 
 Manual values and contest entries are stored separately under `semester4CodeChef.manual.v1`. Reloading saved stats reads only this local record. It never changes the daily tracker, legacy totals, events, or another provider. The shared provider cache boundary is prepared for a future reliable public data source, but no CodeChef network request is currently made.
+
+## Technology and local development
+
+The application is plain HTML, CSS, and browser JavaScript. There is no build step, frontend framework, backend, or package installation. The entry point is `index.html`; it loads `style.css` and `script.js` with relative paths.
+
+To run locally, open `index.html` in a modern browser, or serve this directory over HTTP (for example, `python -m http.server 8000`) and visit `http://localhost:8000`. Serving over HTTP is recommended when checking browser storage and public API requests.
+
+## GitHub Pages deployment
+
+The repository `ananyaf07-bit/sem-4-dashboard` is prepared for the project site URL `https://ananyaf07-bit.github.io/sem-4-dashboard/`. The static files use relative asset paths and need no build step. The workflow in `.github/workflows/deploy-pages.yml` packages the repository and deploys it with GitHub's Pages Actions. It is intentionally triggered by `workflow_dispatch` only, and `configure-pages` is set not to enable Pages automatically.
+
+To publish later, first select **Settings → Pages → Source → GitHub Actions** in the repository. Then run **Actions → Deploy Command Center to GitHub Pages → Run workflow**. Repository settings have not been changed and this workflow has not been run; the site is not yet deployed. After a successful run, verify the deployment URL shown by the workflow before treating the site as live.
+
+## Data backup and restore
+
+Use **Export JSON** in the application to download an application-data backup. To restore, use **Import JSON**, select a previously exported file, review it, and confirm replacement when prompted. Imports are validated before application data is replaced. Provider snapshots are refetched and are not part of the export; the manually maintained CodeChef record is included.
+
+Application data uses browser `localStorage`, which is scoped to the browser profile and site origin. Data saved on `localhost` or opened from a local file does not automatically appear at the GitHub Pages origin. Publishing the site does not clear data in another origin, but browsers do not synchronize these records across devices. Export a backup before changing devices or browsers and import it on the target browser.
+
+## Known limitations
+
+- GitHub Pages serves static files only. No server-side storage or cross-device synchronization is provided.
+- GitHub, LeetCode, and Codeforces are read-only public integrations with provider-specific availability, caching, and rate limits. LeetCode uses an undocumented endpoint through a community CORS relay; it may stop working. CodeChef statistics remain manually maintained because no stable public API is used.
+- Codeforces solved-problem counts are limited to the latest 1,000 submissions returned by the public API.
+- A successful GitHub Actions workflow and the repository's Pages configuration are required before the website is public. This preparation does not enable Pages or confirm a live deployment.
