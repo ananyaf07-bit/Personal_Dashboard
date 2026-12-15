@@ -45,13 +45,12 @@ const QUOTES = [
   { text: "The work gets clearer when you give it your attention.", author: "A field note" }
 ];
 
-// Replace these example URLs with real profiles when ready.
 const PROFILES = [
-  { name: "GitHub", icon: "GH", url: "https://github.com/your-username" },
+  { name: "GitHub", icon: "GH", url: "https://github.com/ananyaf07-bit" },
   { name: "LinkedIn", icon: "in", url: "https://www.linkedin.com/in/your-username" },
-  { name: "LeetCode", icon: "LC", url: "https://leetcode.com/your-username" },
-  { name: "Codeforces", icon: "CF", url: "https://codeforces.com/profile/your-username" },
-  { name: "CodeChef", icon: "CC", url: "https://www.codechef.com/users/your-username" },
+  { name: "LeetCode", icon: "LC", url: "https://leetcode.com/u/ananyaf07/" },
+  { name: "Codeforces", icon: "CF", url: "https://codeforces.com/profile/ananyaf07" },
+  { name: "CodeChef", icon: "CC", url: "https://www.codechef.com/users/amaze_card_53" },
   { name: "Kaggle", icon: "K", url: "https://www.kaggle.com/your-username" },
   { name: "Portfolio", icon: "↗", url: "https://your-portfolio.example" },
   { name: "Email", icon: "@", url: "mailto:hello@example.com" }
@@ -1535,8 +1534,8 @@ function renderProfiles() {
     link.href = profile.url;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
-    link.setAttribute("aria-label", `${profile.name} profile placeholder; replace URL in script.js`);
-    link.title = "Replace this placeholder URL in script.js";
+    link.setAttribute("aria-label", `${profile.name} profile`);
+    link.title = `${profile.name} profile`;
     appendText(link, "span", "", profile.name);
     appendText(link, "span", "social-icon", profile.icon);
     container.append(link);
